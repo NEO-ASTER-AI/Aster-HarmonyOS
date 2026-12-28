@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "io.github.neoasterai.aster",
+    "vendor": "NEO-ASTER-AI",
+    "versionCode": 1,
+    "versionName": "0.1.0",
+    "icon": "$media:aster",
+    "label": "$string:app_name"
+  }
+}
