@@ -212,7 +212,14 @@ struct Index {
 
   @Builder
   connection() {
-    Text('连接工作区').fontSize(21).fontWeight(FontWeight.Bold)
+    Row({ space: 6 }) {
+      Button('令牌登录').layoutWeight(1).fontColor(this.pairing ? '#576D8A' : '#305EE9')
+        .backgroundColor(this.pairing ? '#E4EBF7' : '#FFFFFF')
+        .onClick(() => { this.pairing = false; this.code = ''; this.error = ''; })
+      Button('邀请配对').layoutWeight(1).fontColor(this.pairing ? '#305EE9' : '#576D8A')
+        .backgroundColor(this.pairing ? '#FFFFFF' : '#E4EBF7')
+        .onClick(() => { this.pairing = true; this.token = ''; this.pin = ''; this.error = ''; })
+    }.padding(5).borderRadius(26).backgroundColor('#E4EBF7').width('100%')
     TextInput({ placeholder: 'HTTPS 主机地址', text: this.origin }).onChange((v: string) => {
       this.origin = v;
       this.token = '';
@@ -229,7 +236,8 @@ struct Index {
       TextInput({ placeholder: '中继服务器公钥指纹', text: this.pin }).onChange((v: string) => { this.pin = v; })
     }
     Button(this.pairing ? '申请配对' : '连接').width('100%').backgroundColor('#305EE9').onClick(() => { this.connect(); })
-    Button(this.pairing ? '返回登录' : '使用配对码').onClick(() => { this.pairing = !this.pairing; this.token = ''; })
+    Text(this.pairing ? '请在桌面生成邀请，提交后核对指纹。' : '直接连接 HTTPS 主机时可留空中继指纹。')
+      .fontColor('#576D8A').fontSize(14)
     if (this.fingerprint.length > 0) {
       Text('请在桌面核对设备指纹并授权')
       Text(this.fingerprint).copyOption(CopyOptions.LocalDevice)
@@ -342,7 +350,13 @@ struct Index {
   build() {
     Scroll() {
       Column({ space: 14 }) {
-        Text('Aster').fontSize(29).fontWeight(FontWeight.Bold).fontColor('#182A46')
+        Row({ space: 14 }) {
+          Image($r('app.media.aster_mark')).width(54).height(54)
+          Column({ space: 3 }) {
+            Text('Aster').fontSize(26).fontWeight(FontWeight.Bold).fontColor('#182A46')
+            Text(this.connected ? this.origin : '连接远程工作区').fontSize(14).fontColor('#576D8A').maxLines(1)
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        }.width('100%')
         if (this.error.length > 0) { Text(this.error).fontColor(Color.Red) }
         if (!this.connected) {
           this.connection()
