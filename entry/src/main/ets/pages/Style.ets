@@ -9,6 +9,7 @@ export function statusName(value: string): string {
   const states: Record<string, string> = {
     'running': '执行中', 'completed': '已完成', 'queued': '排队中', 'paused': '队列暂停', 'pending': '待审批',
     'cancelling': '停止中', 'cancelled': '已取消', 'interrupted': '已中断', 'approved': '已批准',
+    'question': '待回答', 'ready': '已就绪', 'approval': '待审批', 'paused_run': '已暂停',
     'rejected': '已拒绝', 'idle': '就绪', 'failed': '失败'
   };
   return states[value] ?? value;
@@ -30,7 +31,7 @@ export struct StatusBadge {
   tone(): Resource {
     if (this.state === 'completed' || this.state === 'approved') return $r('app.color.success');
     if (this.state === 'failed' || this.state === 'rejected') return $r('app.color.danger');
-    if (this.state === 'pending' || this.state === 'paused') return $r('app.color.warning');
+    if (['pending', 'question', 'approval', 'paused', 'paused_run'].includes(this.state)) return $r('app.color.warning');
     return $r('app.color.tint');
   }
   build() {

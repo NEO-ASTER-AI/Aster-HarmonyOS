@@ -27,6 +27,7 @@ struct Index {
   @State selected: string = '';
   @State active: boolean = true;
   @State panel: string = 'thread';
+  @State trail: string[] = [];
   private session?: Session;
   private client?: RemoteHost;
   private status?: HostStatus;
@@ -38,6 +39,7 @@ struct Index {
   onBackPress(): boolean {
     if (this.panel !== 'thread') { this.panel = 'thread'; return true; }
     if (this.selected.length > 0) { this.selected = ''; return true; }
+    if (this.trail.length > 0) { this.trail = this.trail.slice(0, -1); return true; }
     if (this.connected) { this.disconnect(); return true; }
     return false;
   }
@@ -56,6 +58,7 @@ struct Index {
     this.session = undefined;
     this.selected = '';
     this.panel = 'thread';
+    this.trail = [];
     this.token = '';
     this.pin = '';
     this.error = '';
@@ -211,7 +214,7 @@ struct Index {
       if (!this.connected) {
         this.login()
       } else if (!this.selected.length) {
-        Board({client: this.client!, origin: this.origin, active: this.active, onExit: () => { this.disconnect(); },
+        Board({client: this.client!, trail: $trail, origin: this.origin, active: this.active, onExit: () => { this.disconnect(); },
           onOpen: (session: Session, status: HostStatus) => {
             this.session = session; this.status = status; this.selected = session.id;
           }})

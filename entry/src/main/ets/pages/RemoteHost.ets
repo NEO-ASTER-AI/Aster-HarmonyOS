@@ -28,6 +28,7 @@ export interface HostStatus {
 export interface BoardCard {
   session: Session; preview: string; pending: number; queued: number; state: string;
   turns: number; paused: boolean; origin: string; updated: number;
+  pinned?: boolean; questions?: number; question_run?: string; artifacts?: number;
 }
 export interface NoteRef { id: string; revision: number; }
 export interface Note extends NoteRef {
@@ -40,8 +41,45 @@ export interface FileMatch { path: string; line: number | null; preview: string;
 export interface Matches { items: FileMatch[]; truncated: boolean; }
 export interface Screen { id: string; rows: number; cols: number; lines: string[]; after: number; cursor?: number[] | null; }
 export interface TerminalNotice { id: string; }
-export interface Usage { agent:string; provider:string; model:string; turns:number; input:number; output:number; }
-export interface Notice { session:string; title:string; kind:string; seq:number; seen:boolean; }
+export interface Totals {
+  turns: number; input: number; cached: number; output: number; cost_usd: number | null;
+}
+export interface Usage extends Totals { agent: string; provider: string; model: string; }
+export interface UsageDay extends Totals { date: string; }
+export interface UsageReport { rows: Usage[]; timeline: UsageDay[]; days: number; session: string | null; }
+export function sumUsage(rows: Usage[]): Totals {
+  let input = 0;
+  let output = 0;
+  let cached = 0;
+  let turns = 0;
+  let full = rows.length > 0;
+  let cost = 0;
+  for (const row of rows) {
+    input += row.input;
+    output += row.output;
+    cached += row.cached;
+    turns += row.turns;
+    if (row.cost_usd === null || row.cost_usd === undefined) full = false;
+    else cost += row.cost_usd;
+  }
+  return { input: input, output: output, cached: cached, turns: turns, cost_usd: full ? cost : null };
+}
+
+export interface Notice {
+  session: string; title: string; kind: string; seq: number; seen: boolean;
+  created: number; reference?: string; version?: number;
+}
+export interface WorkflowRun {
+  id: string; name: string; session: string; node: string | null; state: string; paused: boolean;
+  question: string | null; output: string; error: string | null;
+}
+export interface WorkflowStep { node: string; state: string; created: number; }
+export interface RunDetail { run: WorkflowRun; steps: WorkflowStep[]; }
+export interface ArtifactVersion { id: string; version: number; title: string; format: string; }
+export interface Annotation {
+  id: string; author: string; anchor: string; body: string; resolved: boolean;
+}
+export interface Revision { artifact: ArtifactVersion; content: string; comments: Annotation[]; }
 interface Compose {
   method: string; session: string; id: string; prompt: string; files: FileInput[]; memories: NoteRef[];
 }
@@ -53,7 +91,7 @@ export interface Entry { name:string; directory:boolean; }
 export interface Credential { token:string; fingerprint:string; }
 interface Operation {
   method:string;
-  session:string;
+  session?:string;
   action:Record<string, Parameter>;
 }
 export interface EventInfo { seq: number; kind:string; text:string; }
@@ -88,6 +126,35 @@ export class RemoteHost {
     args['op'] = op;
     const body: Operation = {method: 'memory', session: session, action: args};
     return this.post<T>(JSON.stringify(body), false);
+  }
+
+  async operation<T>(method: string, op: string, args: Record<string, Parameter> = {}): Promise<T> {
+    args['op'] = op;
+    const body: Operation = { method: method, action: args };
+    return this.post<T>(JSON.stringify(body), false);
+  }
+
+  async report(days: number, session: string): Promise<UsageReport> {
+    const args: Record<string, string | number | boolean> = {};
+    if (session.length) args['session'] = session;
+    if (days === 0) {
+      const rows = await this.call<Usage[]>('usage', args);
+      return { rows: rows, timeline: [], days: days, session: session || null };
+    }
+    args['days'] = days;
+    const result = await this.call<UsageReport>('usage_report', args);
+    if (result.days !== days || (result.session ?? '') !== session) throw new Error('Unexpected report');
+    return result;
+  }
+
+  async revision(id: string, version: number): Promise<Revision> {
+    const args: Record<string, Parameter> = { 'id': id };
+    if (version > 0) args['version'] = version;
+    const value = await this.operation<Revision>('artifact', 'read', args);
+    if (value.artifact.id !== id || (version > 0 && value.artifact.version !== version)) {
+      throw new Error('Unexpected revision');
+    }
+    return value;
   }
 
   async gitChange(session: string, op: string, value: string): Promise<Approval> {

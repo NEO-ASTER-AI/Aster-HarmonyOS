@@ -1,4 +1,6 @@
-import { RemoteHost, BoardCard, HostStatus, Session, Notice, Usage } from './RemoteHost';
+import { RemoteHost, BoardCard, HostStatus, Session, Notice, EventInfo } from './RemoteHost';
+import { ActivityCenter, ActivityDetail } from './ActivityCenter';
+import { UsagePanel } from './UsagePanel';
 import { roleName, StatusBadge } from './Style';
 
 @Component
@@ -12,7 +14,12 @@ export struct Board {
   @State cards: BoardCard[] = [];
   @State trash: Session[] = [];
   @State notices: Notice[] = [];
-  @State usage: Usage[] = [];
+  @Link trail: string[];
+  @State signal: number = 0;
+  @State reference: string = '';
+  @State version: number = 0;
+  @State inboxFilter: string = '全部';
+  @State limit: number = 25;
   @State filter: string = '';
   @State tab: string = '会话';
   @State mode: string = '';
@@ -27,25 +34,62 @@ export struct Board {
   aboutToAppear(): void { this.refresh(); }
   aboutToDisappear(): void { this.sequence++; }
   resume(): void { if (this.active) this.refresh(); else this.sequence++; }
+
+  page(): string { return this.trail.length ? this.trail[this.trail.length - 1] : '工作区'; }
+  enter(page: string, reference: string = '', version: number = 0): void {
+    this.reference = reference;
+    this.version = version;
+    this.trail = this.trail.concat([page]);
+  }
+  show(item: Notice): void {
+    if (item.reference && item.kind.startsWith('Workflow')) this.enter('运行记录',item.reference);
+    else if (item.reference && item.kind === 'ArtifactCommented') this.enter('产物评论',item.reference,item.version ?? 0);
+    else {
+      const card = this.cards.find((candidate: BoardCard) => candidate.session.id === item.session);
+      if (card && this.info) this.onOpen?.(card.session, this.info);
+      else this.error = '会话已移除，请刷新查看最新通知。';
+    }
+  }
   async refresh(): Promise<void> {
     const epoch = ++this.sequence;
+    if (this.active) await this.snapshot(epoch);
+  }
+  async snapshot(epoch: number): Promise<void> {
+    if (this.sequence !== epoch || !this.active) return;
     try {
+      // Read status before all snapshots. Poll from this exact boundary to
+      // include writes made by other clients while the reads were in flight.
       const info = await this.client!.call<HostStatus>('status');
       const cards = await this.client!.call<BoardCard[]>('board');
       const trash = await this.client!.call<Session[]>('trash');
+      const notices = await this.client!.call<Notice[]>('inbox');
       if (epoch !== this.sequence) return;
       this.cards = cards;
       this.trash = trash;
+      this.notices = notices;
       this.info = info;
+      this.signal++;
       this.error = '';
-      if (this.tab === '通知') {
-        const notices = await this.client!.call<Notice[]>('inbox');
-        if (epoch === this.sequence) this.notices = notices;
-      } else if (this.tab === '用量') {
-        const usage = await this.client!.call<Usage[]>('usage');
-        if (epoch === this.sequence) this.usage = usage;
+      setTimeout(() => { this.listen(epoch,info.cursor); }, 180);
+    } catch (_) { this.reconnect(epoch); }
+  }
+  async listen(epoch: number, cursor: number): Promise<void> {
+    if (this.sequence !== epoch || !this.active) return;
+    try {
+      const batch = await this.client!.call<EventInfo[]>('events',{'after':cursor,'wait_ms':8000});
+      if (this.sequence !== epoch) return;
+      if (batch.some((ev: EventInfo) => !ev.kind.startsWith('Terminal') && ev.kind !== 'MessageDelta')) {
+        this.snapshot(epoch);
+      } else {
+        const next = batch.length > 0 ? batch[batch.length - 1].seq : cursor;
+        setTimeout(() => { this.listen(epoch,next); }, 100);
       }
-    } catch (_) { if (epoch === this.sequence) this.error = '同步失败，请检查连接并刷新。'; }
+    } catch (_) { this.reconnect(epoch); }
+  }
+  reconnect(epoch: number): void {
+    if (this.sequence !== epoch) return;
+    this.error = '同步失败，正在重新连接。';
+    setTimeout(() => { this.snapshot(epoch); }, 3000);
   }
 
   edit(mode: string, session?: Session): void {
@@ -68,8 +112,8 @@ export struct Board {
     else if (this.mode === '复制分支') method = 'fork';
     else {
       args['agent'] = this.agent;
-      if (this.mode === '子代理' || this.mode === '任务交接') {
-        args['kind'] = this.mode === '子代理' ? 'subagent' : 'handoff';
+      if (this.mode === '子代理' || this.mode === '任务交接' || this.mode === '侧聊') {
+        args['kind'] = this.mode === '子代理' ? 'subagent' : this.mode === '侧聊' ? 'side' : 'handoff';
         method = 'branch';
         if (this.prompt.trim().length > 0) args['prompt'] = this.prompt.trim();
       }
@@ -96,6 +140,7 @@ export struct Board {
       this.busy = true;
       const args: Record<string, string | boolean> = {'session': item.id};
       if (op === 'archive') args['archived'] = flag;
+      if (op === 'pin') args['pinned'] = flag;
       if (op === 'pause_queue') args['paused'] = flag;
       await this.client!.call<Object>(op,args);
       await this.refresh();
@@ -106,65 +151,60 @@ export struct Board {
   count(kind: string): number {
     let total = 0;
     for (const item of this.cards) {
+      if (kind === 'pending' && (item.pending > 0 || (item.questions ?? 0) > 0)) total++;
       if (!item.session.archived) {
         if (kind === 'active') total++;
         else if (kind === 'running' && item.state === 'running') total++;
-        else if (kind === 'pending') total += item.pending;
       }
     }
     return total;
   }
   visible(): BoardCard[] {
     const query = this.filter.trim().toLowerCase();
-    return this.cards.filter((c:BoardCard) => c.session.archived === (this.tab === '归档') &&
+    return this.cards.filter((c:BoardCard) =>
+      (this.tab === '待办' ? c.pending > 0 || (c.questions ?? 0) > 0 : c.session.archived === (this.tab === '归档')) &&
       (c.session.title + ' ' + c.session.agent + ' ' + c.preview).toLowerCase().includes(query));
   }
-  async markRead(): Promise<void> {
-    let through = 0;
-    for (const note of this.notices) through = Math.max(through, note.seq);
-    try {
-      await this.client!.call<Object>('mark_read', {'through':through});
-      await this.refresh();
-    } catch (_) { this.error = '无法更新已读状态'; }
-  }
-  visit(id: string): void {
-    const card = this.cards.find((item: BoardCard) => item.session.id === id);
-    if (card) this.onOpen?.(card.session, this.info!);
-  }
-
+  unread(): number { return this.notices.filter((item: Notice) => !item.seen).length; }
   @Builder
-  metric(label: string, value: number) {
+  metric(label: string, value: number, tint: string) {
     Column({space: 4}) {
-      Text(value.toString()).fontSize(26).fontWeight(FontWeight.Bold).fontColor($r('app.color.tint'))
-      Text(label).fontSize(13).fontColor($r('app.color.muted'))
+      Text(value.toString()).fontSize(25).fontWeight(FontWeight.Bold).fontColor(tint)
+      Text(label).fontSize(13).fontColor('#CDDCF6')
     }.alignItems(HorizontalAlign.Start).layoutWeight(1)
   }
   @Builder
   overview() {
-    Column({space: 18}) {
-      Row({space: 12}) {
-        Image($r('app.media.aster_mark')).width(40).height(40).borderRadius(12)
-        Column({space: 4}) {
+    Stack({alignContent:Alignment.TopEnd}) {
+      Image($r('app.media.aster_orbit')).width(98).height(76).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      Column({space: 16}) {
+        Column({space:5}) {
           Text(this.origin.replace('https://','')).fontSize(17).fontWeight(FontWeight.Bold)
-            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.body'))
+            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(Color.White)
           if (this.info) {
             Text(this.info.agents.length.toString() + ' 个 Agent   ·   ' + roleName(this.info.role))
-              .fontSize(13).fontColor($r('app.color.muted'))
+              .fontSize(13).fontColor('#96EAD5')
           }
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Button('刷新').fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
-          .onClick(() => { this.refresh(); })
+        }.width('100%').padding({right:76}).alignItems(HorizontalAlign.Start)
+        if (this.info) {
+          Row() {
+            this.metric('活跃会话', this.count('active'), '#FFFFFF')
+            this.metric('执行中', this.count('running'), '#96EAD5')
+            this.metric('待办会话', this.count('pending'), '#FFD498')
+          }.width('100%')
+        } else { LoadingProgress().width(28).height(28) }
+      }.padding(18).width('100%')
+    }.width('100%').borderRadius(20).clip(true)
+      .linearGradient({angle:130,colors:[['#0E1E38',0],['#233F6D',1]]})
+    if (this.info) {
+      Row({space:10}) {
+        Button('收件箱' + (this.unread() > 0 ? '  ·  ' + this.unread().toString() : ''))
+          .fontSize(15).layoutWeight(1).height(46).type(ButtonType.Normal).borderRadius(14)
+          .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field')).onClick(() => { this.enter('收件箱'); })
+        Button('模型用量').fontSize(15).layoutWeight(1).height(46).type(ButtonType.Normal).borderRadius(14)
+          .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field')).onClick(() => { this.enter('模型用量'); })
       }.width('100%')
-      if (this.info) {
-        Row() {
-          this.metric('活跃会话', this.count('active'))
-          this.metric('执行中', this.count('running'))
-          this.metric('待审批', this.count('pending'))
-        }.width('100%')
-      } else {
-        LoadingProgress().width(28).height(28)
-      }
-    }.padding(18).borderRadius(20).backgroundColor($r('app.color.surface')).width('100%')
+    }
   }
 
   @Builder
@@ -183,10 +223,10 @@ export struct Board {
           }
         }.scrollable(ScrollDirection.Horizontal)
       }
-      if (this.mode === '子代理' || this.mode === '任务交接') {
+      if (this.mode === '子代理' || this.mode === '任务交接' || this.mode === '侧聊') {
         TextArea({text:this.prompt,placeholder:'交给 Agent 的任务'}).height(96)
           .onChange((value:string) => { this.prompt = value; })
-        if (this.mode === '任务交接') {
+        if (this.mode === '任务交接' || this.mode === '侧聊') {
           Text('会向目标 Agent 复制已完成的对话。').fontSize(13).fontColor($r('app.color.warning'))
         }
       }
@@ -204,7 +244,9 @@ export struct Board {
   options(item: BoardCard) {
     Menu() {
       if (!item.session.archived) {
-        ForEach(['重命名','复制分支','子代理','任务交接'], (method:string) => {
+        MenuItem({content:item.pinned ? '取消置顶' : '置顶会话'})
+          .onClick(() => { this.change('pin',item.session,!item.pinned); })
+        ForEach(['重命名','复制分支','侧聊','子代理','任务交接'], (method:string) => {
           MenuItem({content:method}).onClick(() => { this.edit(method,item.session); })
         })
         MenuItem({content:item.paused ? '恢复队列' : '暂停队列'})
@@ -221,15 +263,16 @@ export struct Board {
       Row({space:8}) {
         Text(item.session.title).fontWeight(FontWeight.Bold).fontSize(18).layoutWeight(1)
           .fontColor($r('app.color.body')).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
-        StatusBadge({state:item.pending > 0 ? 'pending' : item.paused ? 'paused' : item.state})
+        StatusBadge({state:item.pending > 0 ? 'pending' : (item.questions ?? 0) > 0 ? 'question' : item.paused ? 'paused' : item.state})
       }.width('100%')
       if (item.preview.length) {
         Text(item.preview).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
           .fontColor($r('app.color.muted')).fontSize(15)
       }
       Row({space: 8}) {
-        Text(item.session.agent + '  ·  ' + item.turns.toString() + ' 轮').layoutWeight(1).fontSize(13)
-          .fontColor($r('app.color.muted'))
+        Text((item.pinned ? '已置顶  ·  ' : '') + item.session.agent + '  ·  ' + item.turns.toString() + ' 轮')
+          .layoutWeight(1).fontSize(13).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+          .fontColor(item.pinned ? $r('app.color.tint') : $r('app.color.muted'))
         Button('打开会话').backgroundColor($r('app.color.field')).fontColor($r('app.color.tint'))
           .onClick(() => { this.onOpen?.(item.session, this.info!); })
         if (this.info!.role !== 'viewer') {
@@ -237,31 +280,24 @@ export struct Board {
             .bindMenu(() => { this.options(item); })
         }
       }.width('100%')
+      if (item.question_run && (item.questions ?? 0) > 0) {
+        Button('查看提问').width('100%').height(44).type(ButtonType.Normal).borderRadius(12)
+          .backgroundColor($r('app.color.field')).fontColor($r('app.color.tint'))
+          .onClick(() => { this.enter('运行记录',item.question_run!); })
+      }
     }.padding(16).borderRadius(18).width('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface'))
   }
 
   @Builder
   sections() {
-    if (this.tab === '通知') {
-      if (this.notices.length > 0) {
-        Button('全部已读').backgroundColor($r('app.color.field')).fontColor($r('app.color.tint')).onClick(() => { this.markRead(); })
-      } else { Text('暂无通知').fontColor($r('app.color.muted')) }
-      ForEach(this.notices, (note: Notice) => {
-        Column({space: 6}) {
-          Text(note.title).fontWeight(note.seen ? FontWeight.Regular : FontWeight.Bold)
-          Text(note.kind).fontSize(13).fontColor($r('app.color.muted'))
-        }.padding(16).borderRadius(16).width('100%').backgroundColor($r('app.color.surface'))
-          .alignItems(HorizontalAlign.Start).onClick(() => { this.visit(note.session); })
-      }, (note:Notice) => note.seq.toString()+note.seen.toString())
-    } else if (this.tab === '用量') {
-      if (this.usage.length === 0) { Text('暂无用量报告').fontColor($r('app.color.muted')) }
-      ForEach(this.usage, (data: Usage) => {
-        Column({space:6}) {
-          Text(data.agent + '  ·  ' + data.model).fontWeight(FontWeight.Bold)
-          Text(data.provider + '   ' + data.turns.toString() + ' 轮').fontColor($r('app.color.muted')).fontSize(14)
-          Text('输入 ' + data.input.toString() + '   ·   输出 ' + data.output.toString()).fontColor($r('app.color.tint'))
-        }.padding(16).borderRadius(16).width('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface'))
-      })
+    if (this.page() === '收件箱') {
+      ActivityCenter({ client:this.client, notices:this.notices, filter:$inboxFilter,
+        changed: () => { this.refresh(); }, show: (item:Notice) => { this.show(item); } })
+    } else if (this.page() === '模型用量') {
+      UsagePanel({ client:this.client, cards:this.cards, active:this.active, signal:this.signal })
+    } else if (this.page() !== '工作区') {
+      ActivityDetail({ client:this.client, mode:this.page(), role:this.info!.role, active:this.active,
+        reference:this.reference, version:this.version, signal:this.signal })
     } else if (this.tab === '回收站') {
       if (this.trash.length === 0) { Text('回收站为空').fontColor($r('app.color.muted')) }
       ForEach(this.trash, (item: Session) => {
@@ -271,38 +307,48 @@ export struct Board {
         }.padding(14).borderRadius(16).backgroundColor($r('app.color.surface')).width('100%')
       }, (item:Session) => item.id)
     } else {
-      TextInput({ text:this.filter,placeholder:'搜索标题、Agent 或最近的任务' }).onChange((value:string) => { this.filter = value; })
+      TextInput({ text:this.filter,placeholder:'搜索标题、Agent 或最近的任务' }).onChange((value:string) => { this.filter = value; this.limit = 25; })
       if (this.visible().length === 0) { Text('暂无匹配的会话').fontColor($r('app.color.muted')) }
-      ForEach(this.visible(), (item:BoardCard) => { this.card(item) })
+      ForEach(this.visible().slice(0,this.limit), (item:BoardCard) => { this.card(item) })
+      if (this.visible().length > this.limit) {
+        Button('显示更多').onClick(() => { this.limit += 25; })
+      }
     }
   }
 
   build() {
     Column({space:12}) {
       Row() {
-        Text('工作区').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.body')).layoutWeight(1)
-        Button('断开').backgroundColor(Color.Transparent).fontColor($r('app.color.tint')).onClick(() => { this.onExit?.(); })
+        if (this.trail.length > 0) {
+          Button('返回').fontColor($r('app.color.tint')).backgroundColor(Color.Transparent)
+            .onClick(() => { this.trail = this.trail.slice(0,-1); })
+        }
+        Text(this.page()).fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.body')).layoutWeight(1)
+        Button('刷新').backgroundColor($r('app.color.field')).fontColor($r('app.color.tint')).onClick(() => { this.refresh(); })
+        if (this.trail.length === 0) {
+          Button('断开').backgroundColor(Color.Transparent).fontColor($r('app.color.tint')).onClick(() => { this.onExit?.(); })
+        }
       }.width('100%')
       if (this.error.length > 0) { Text(this.error).fontColor($r('app.color.danger')) }
       Scroll() {
         Column({space:14}) {
-          this.overview()
-          if (this.info) {
+          if (!this.trail.length) { this.overview() }
+          if (this.info && !this.trail.length) {
             if (this.mode.length > 0) { this.form() }
             Scroll() {
               Row({space:6}) {
-                ForEach(['会话','归档','回收站','通知','用量'], (name:string) => {
+                ForEach(['会话','待办','归档','回收站'], (name:string) => {
                   Button(name).fontSize(14).backgroundColor(name === this.tab ? $r('app.color.field') : Color.Transparent)
                     .fontColor(name === this.tab ? $r('app.color.tint') : $r('app.color.muted'))
-                    .onClick(() => { this.tab = name; this.refresh(); })
+                    .onClick(() => { this.tab = name; this.limit = 25; })
                 })
               }
             }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-            this.sections()
           }
+          if (this.info) { this.sections() }
         }.width('100%')
       }.layoutWeight(1).width('100%')
-      if (this.info && this.info.role !== 'viewer' && !this.mode.length) {
+      if (this.info && !this.trail.length && this.info.role !== 'viewer' && !this.mode.length) {
         Button('新建会话').width('100%').height(48).type(ButtonType.Normal).borderRadius(14)
           .fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent'))
           .onClick(() => { this.edit('新建会话'); })
