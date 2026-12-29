@@ -1,6 +1,10 @@
-import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
-import { RemoteHost, Session, HostStatus, Turn, EventInfo, Approval, Entry, TerminalChunk } from './RemoteHost';
+import { RemoteHost, Session, HostStatus } from './RemoteHost';
+import { Invitation, parseInvitation } from './Pairing';
+import { Vault } from './Vault';
+import { Header } from './Style';
+import { Board } from './Board';
+import { Conversation } from './Conversation';
 
 @Entry
 @Component
@@ -9,387 +13,212 @@ struct Index {
   @State token: string = '';
   @State pin: string = '';
   @State error: string = '';
-  @State connected: boolean = false;
-  @State sessions: Session[] = [];
-  @State agents: string[] = [];
-  @State agent: string = '';
-  @State title: string = '';
-  @State selected: string = '';
-  @State turns: Turn[] = [];
-  @State draft: string = '';
-  @State approvals: Approval[] = [];
-  @State role: string = 'viewer';
+  @State hosts: string[] = [];
   @State pairing: boolean = false;
+  @State manual: boolean = false;
+  @State relay: boolean = false;
+  @State link: string = '';
   @State invite: string = '';
   @State code: string = '';
   @State name: string = '';
   @State fingerprint: string = '';
-  @State hosts: string[] = [];
-  @State path: string = '.';
-  @State entries: Entry[] = [];
-  @State file: string = '';
-  @State content: string = '';
-  @State report: string = '';
-  @State tools: boolean = false;
-  @State terminal: string = '';
-  @State terminals: string[] = [];
-  @State input: string = '';
-  @State screen: string = '';
-  @State filter: string = '';
-  private paired: Map<string, string> = new Map<string, string>();
-  private original: string = '';
+  @State busy: boolean = false;
+  @State connected: boolean = false;
+  @State selected: string = '';
+  @State active: boolean = true;
+  @State panel: string = 'thread';
+  private session?: Session;
   private client?: RemoteHost;
-  private generation: number = 0;
-  private cursor: number = 0;
-  private request: string = util.generateRandomUUID(true).toLowerCase();
+  private status?: HostStatus;
+  private version: number = 0;
 
-  async connect(): Promise<void> {
-    const origin = this.origin;
-    const version = ++this.generation;
+  aboutToAppear(): void { this.saved(); }
+  onPageHide(): void { this.active = false; }
+  onPageShow(): void { this.active = true; }
+  onBackPress(): boolean {
+    if (this.panel !== 'thread') { this.panel = 'thread'; return true; }
+    if (this.selected.length > 0) { this.selected = ''; return true; }
+    if (this.connected) { this.disconnect(); return true; }
+    return false;
+  }
+  async saved(): Promise<void> {
+    try { this.hosts = await Vault.list(); }
+    catch (_) { this.error = '无法读取设备凭据，请确认设备已解锁'; }
+  }
+  async forget(origin: string): Promise<void> {
+    try { await Vault.forget(origin); await this.saved(); }
+    catch (_) { this.error = '无法移除本地凭据'; }
+  }
+  disconnect(): void {
+    this.version++;
+    this.client = undefined;
+    this.status = undefined;
+    this.session = undefined;
+    this.selected = '';
+    this.panel = 'thread';
+    this.token = '';
+    this.pin = '';
+    this.error = '';
+    this.connected = false;
+    this.saved();
+  }
+  switchMode(value: boolean): void {
+    if (this.busy || this.pairing === value) return;
+    this.token = '';
+    this.pin = '';
+    this.code = '';
+    this.invite = '';
+    this.link = '';
+    this.error = '';
+    this.pairing = value;
+  }
+  async confirmPair(): Promise<void> {
+    try {
+      const invite = parseInvitation(this.manual ? '' : this.link, this.origin, this.invite, this.code);
+      if (!this.name.trim().length) throw new Error('请填写设备名称');
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        title: '确认配对主机', message: invite.origin,
+        buttons: [{ text: '取消',color: '#78859D' }, { text: '提交申请', color: '#5169DD' }]
+      });
+      if (answer.index === 1) await this.enroll(invite);
+    } catch (e) { this.error = (e as Error).message; }
+  }
+  async enroll(invite: Invitation): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const client = new RemoteHost(invite.origin, '', '', '');
+      const result = await client.enroll(invite.id, invite.code, this.name.trim());
+      this.fingerprint = result.fingerprint;
+      this.link = '';
+      this.invite = '';
+      this.code = '';
+      this.origin = invite.origin;
+      this.pairing = false;
+      this.error = '';
+      await Vault.save(invite.origin, result.token);
+      await this.saved();
+    } catch (_) { this.error = '配对或保存失败。请检查邀请、设备解锁状态与网络。'; }
+    finally { this.busy = false; }
+  }
+  async connect(saved: string = ''): Promise<void> {
+    if (this.busy) return;
+    const version = ++this.version;
+    const origin = saved.length > 0 ? saved : this.origin.trim();
+    const pin = saved.length > 0 || !this.relay ? '' : this.pin.trim();
+    this.busy = true;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const client = new RemoteHost(origin, this.token, context.filesDir, this.pin);
-      if (this.pairing) {
-        const key = await client.enroll(this.invite, this.code, this.name);
-        if (version !== this.generation) return;
-        this.paired.set(origin, key.token);
-        this.hosts = Array.from(this.paired.keys());
-        this.fingerprint = key.fingerprint;
-        this.code = '';
-        this.invite = '';
-        this.pairing = false;
-        this.error = '';
-        return;
-      }
+      const key = saved.length > 0 ? await Vault.load(saved) : this.token.trim();
+      if (!key.length || (this.relay && !saved.length && !pin.length)) throw new Error('请填写连接凭据');
+      const client = new RemoteHost(origin, key, context.filesDir, pin);
       const status = await client.call<HostStatus>('status');
-      const sessions = await client.call<Session[]>('sessions');
-      if (version !== this.generation) return;
+      if (this.version !== version) return;
+      this.status = status;
       this.client = client;
-      this.sessions = sessions;
-      this.agents = status.agents;
-      this.agent = this.agents[0];
-      this.role = status.role;
-      this.connected = true;
+      this.origin = origin;
       this.token = '';
       this.error = '';
       this.fingerprint = '';
+      this.connected = true;
     } catch (e) {
-      if (version === this.generation) this.error = (e as Error).message;
-    }
-  }
-
-  async create(): Promise<void> {
-    const client = this.client;
-    if (!client || this.title.trim().length === 0) return;
-    try {
-      const item = await client.call<Session>('create', { title: this.title, agent: this.agent });
-      if (this.client !== client) return;
-      this.sessions = [item].concat(this.sessions);
-      this.title = '';
-      this.open(item.id);
-    } catch (e) { this.error = (e as Error).message; }
-  }
-
-  open(id: string): void {
-    this.generation++;
-    this.cursor = 0;
-    this.selected = id;
-    this.turns = [];
-    this.approvals = [];
-    this.draft = '';
-    this.error = '';
-    this.tools = false;
-    this.file = '';
-    this.content = '';
-    this.original = '';
-    this.path = '.';
-    this.report = '';
-    this.terminal = '';
-    this.terminals = [];
-    this.screen = '';
-    this.input = '';
-    this.entries = [];
-    this.request = util.generateRandomUUID(true).toLowerCase();
-    if (id.length > 0) this.poll(this.generation);
-  }
-
-  onPageHide(): void { this.generation++; }
-  onPageShow(): void {
-    if (this.selected.length > 0) this.poll(++this.generation);
-  }
-
-  async poll(version: number): Promise<void> {
-    const client = this.client;
-    if (!client || this.generation !== version) return;
-    const session = this.selected;
-    let delay = 100;
-    try {
-      const items = await client.call<Turn[]>('history', { session: session });
-      const approvals = await client.call<Approval[]>('approvals', { session: session });
-      if (this.generation !== version) return;
-      this.turns = items;
-      this.approvals = approvals;
-      const events = await client.call<EventInfo[]>('events', {
-        session: session, after: this.cursor, wait_ms: 5000
-      });
-      if (this.generation !== version) return;
-      if (events.length > 0) this.cursor = events[events.length - 1].seq;
-      for (const event of events) {
-        if (event.kind !== 'TerminalOutput' || this.terminal.length === 0) continue;
-        const chunk = JSON.parse(event.text) as TerminalChunk;
-        if (chunk.id === this.terminal) {
-          const bytes = new util.Base64Helper().decodeSync(chunk.base64);
-          this.screen = (this.screen + util.TextDecoder.create('utf-8').decodeToString(bytes)).slice(-32000);
-        }
+      if (this.version === version) {
+        this.error = (e as Error).message === 'HTTP 401' ? '设备尚未获准或凭据已失效' : '请核对 HTTPS 地址、凭据和网络';
       }
-    } catch (e) {
-      if (version === this.generation) this.error = (e as Error).message;
-      delay = 3000;
-    }
-    if (this.generation === version) setTimeout(() => { this.poll(version); }, delay);
-  }
-
-  async act(method: string, values: Record<string, string | boolean>): Promise<void> {
-    const client = this.client;
-    if (!client) return;
-    try {
-      await client.call<Object>(method, values);
-      if (this.client !== client) return;
-      if (method === 'submit' && values['id'] === this.request) this.draft = '';
-      this.error = '';
-    } catch (e) { this.error = (e as Error).message; }
-  }
-
-  async workspace(op: string, value: string = ''): Promise<void> {
-    const client = this.client;
-    const sid = this.selected;
-    const version = this.generation;
-    if (!client || !sid.length) return;
-    this.error = '';
-    try {
-      if (op === 'list') {
-        const entries = await client.workspace<Entry[]>(sid,op,{ path:value });
-        if (this.generation !== version) return;
-        this.path = value;
-        this.entries = entries;
-        this.file = '';
-      } else if (op === 'read') {
-        const body = await client.workspace<string>(sid,op,{ path:value });
-        if (this.generation !== version) return;
-        this.file = value;
-        this.original = body;
-        this.content = body;
-      } else if (op === 'write') {
-        await client.workspace<Object>(sid,op,{ path:this.file, expected:this.original, content:this.content });
-        if (this.generation === version) this.tools = false;
-      } else if (op === 'terminals') {
-        const list = await client.workspace<string[]>(sid,op);
-        if (this.generation === version) this.terminals = list;
-      } else if (op === 'open_terminal' || op === 'attach') {
-        let id = value;
-        if (op === 'open_terminal') id = await client.workspace<string>(sid,op,{ rows:24, cols:80 });
-        if (this.generation !== version) return;
-        this.terminal = id;
-        this.screen = '';
-        this.cursor = 0;
-        this.poll(++this.generation);
-      } else if (op === 'input') {
-        await client.workspace<Object>(sid,op,{ id:this.terminal, data:value });
-        if (this.generation === version && value === this.input + '\r') this.input = '';
-      } else if (op === 'close_terminal') {
-        await client.workspace<Object>(sid,op,{ id:this.terminal });
-        if (this.generation !== version) return;
-        this.terminal = '';
-        this.workspace('terminals');
-      } else {
-        const args:Record<string,string | boolean | number> = {};
-        if (op === 'git_diff') args['staged'] = value === 'staged';
-        const text = await client.workspace<string>(sid,op,args);
-        if (this.generation === version) this.report = text.length ? text : '无变更';
-      }
-    } catch (e) { if (this.generation === version) this.error = (e as Error).message; }
+    } finally { this.busy = false; }
   }
 
   @Builder
-  connection() {
-    Row({ space: 6 }) {
-      Button('令牌登录').layoutWeight(1).fontColor(this.pairing ? '#576D8A' : '#305EE9')
-        .backgroundColor(this.pairing ? '#E4EBF7' : '#FFFFFF')
-        .onClick(() => { this.pairing = false; this.code = ''; this.error = ''; })
-      Button('邀请配对').layoutWeight(1).fontColor(this.pairing ? '#305EE9' : '#576D8A')
-        .backgroundColor(this.pairing ? '#FFFFFF' : '#E4EBF7')
-        .onClick(() => { this.pairing = true; this.token = ''; this.pin = ''; this.error = ''; })
-    }.padding(5).borderRadius(26).backgroundColor('#E4EBF7').width('100%')
-    TextInput({ placeholder: 'HTTPS 主机地址', text: this.origin }).onChange((v: string) => {
-      this.origin = v;
-      this.token = '';
-      this.pin = '';
-    })
-    if (this.pairing) {
-      TextInput({ placeholder: '邀请 ID', text: this.invite }).onChange((v: string) => { this.invite = v; })
-      TextInput({ placeholder: '六位配对码', text: this.code }).type(InputType.Password)
-        .onChange((v: string) => { this.code = v; })
-      TextInput({ placeholder: '设备名称', text: this.name }).onChange((v: string) => { this.name = v; })
-    } else {
-      TextInput({ placeholder: '访问令牌', text: this.token }).type(InputType.Password)
-        .onChange((v: string) => { this.token = v; })
-      TextInput({ placeholder: '中继服务器公钥指纹', text: this.pin }).onChange((v: string) => { this.pin = v; })
-    }
-    Button(this.pairing ? '申请配对' : '连接').width('100%').backgroundColor('#305EE9').onClick(() => { this.connect(); })
-    Text(this.pairing ? '请在桌面生成邀请，提交后核对指纹。' : '直接连接 HTTPS 主机时可留空中继指纹。')
-      .fontColor('#576D8A').fontSize(14)
-    if (this.fingerprint.length > 0) {
-      Text('请在桌面核对设备指纹并授权')
-      Text(this.fingerprint).copyOption(CopyOptions.LocalDevice)
-    }
-    if (this.hosts.length > 0) { Text('已配对主机仅在本次应用运行期间保留').fontSize(13) }
-    ForEach(this.hosts, (host: string) => {
-      Button(host).onClick(() => {
-        this.origin = host;
-        this.token = this.paired.get(host) ?? '';
-        this.pin = '';
-        this.pairing = false;
-        this.connect();
-      })
-    })
+  tab(label: string, paired: boolean) {
+    Button(label).layoutWeight(1).height(42).type(ButtonType.Normal).borderRadius(12)
+      .fontColor(paired === this.pairing ? $r('app.color.tint') : $r('app.color.muted'))
+      .backgroundColor(paired === this.pairing ? $r('app.color.surface') : Color.Transparent)
+      .onClick(() => { this.switchMode(paired); })
   }
 
   @Builder
-  project() {
-    Button('返回对话').onClick(() => { this.tools = false; })
-    Row({ space: 8 }) {
-      Button('状态').onClick(() => { this.workspace('git_status'); })
-      Button('分支').onClick(() => { this.workspace('git_branches'); })
-      Button('差异').onClick(() => { this.workspace('git_diff'); })
-    }
-    Row({ space: 8 }) {
-      Button('暂存区').onClick(() => { this.workspace('git_diff','staged'); })
-      Button('历史').onClick(() => { this.workspace('git_log'); })
-      Button('工作树').onClick(() => { this.workspace('worktrees'); })
-    }
-    if (this.report.length > 0) { Text(this.report).fontFamily('monospace').copyOption(CopyOptions.LocalDevice) }
-    if (this.role === 'admin' || this.role === 'maintainer') {
-      Row({space:8}) {
-        Button('终端列表').onClick(() => { this.workspace('terminals'); })
-        Button('新建终端').onClick(() => { this.workspace('open_terminal'); })
-      }
-      ForEach(this.terminals,(id:string) => {
-        Button(id.slice(0,8)).onClick(() => { this.workspace('attach',id); })
-      })
-      if (this.terminal.length > 0) {
-        Text(this.screen).fontFamily('monospace').fontColor(Color.White).backgroundColor('#182A46').padding(12)
-        TextInput({text:this.input,placeholder:'终端输入'}).onChange((v:string) => {this.input=v;})
-        Row({space:8}) {
-          Button('发送').onClick(() => {this.workspace('input',this.input+'\r');})
-          Button('Ctrl+C').onClick(() => {this.workspace('input','\u0003');})
-          Button('关闭').onClick(() => {this.workspace('close_terminal');})
-        }
-      }
-    }
-    Text(this.path).fontSize(18).fontWeight(FontWeight.Bold)
-    Button('根目录').onClick(() => { this.workspace('list','.'); })
-    if (this.file.length > 0) {
-      Text(this.file)
-      TextArea({ text:this.content }).height(240).onChange((v:string) => { this.content = v; })
-      if (this.role !== 'viewer') { Button('提交修改审批').onClick(() => { this.workspace('write'); }) }
-    } else {
-      ForEach(this.entries, (item: Entry) => {
-        Button(item.name + (item.directory ? '/' : '')).onClick(() => {
-          const path = this.path === '.' ? item.name : this.path + '/' + item.name;
-          this.workspace(item.directory ? 'list' : 'read',path);
-        })
-      }, (item: Entry) => item.name)
-    }
-  }
-
-  @Builder
-  conversation() {
-    Row({space:8}) {
-      Button('会话列表').onClick(() => { this.open(''); })
-      Button('工作区').onClick(() => { this.tools = true; this.workspace('list',this.path); })
-    }
-    ForEach(this.approvals, (item: Approval) => {
-      if (item.state === 'pending' && item.details.length > 0) {
-        Column({space:10}) {
-          Text('待审批  ·  ' + item.kind).fontWeight(FontWeight.Bold)
-          Text(item.details).copyOption(CopyOptions.LocalDevice)
-          Row({space:8}) {
-            Button('拒绝').onClick(() => { this.act('decide',{id:item.id, allow:false}); })
-            Button('批准一次').onClick(() => { this.act('decide',{id:item.id, allow:true}); })
+  login() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Header()
+        Row() {
+          this.tab('令牌登录', false)
+          this.tab('邀请配对', true)
+        }.width('100%').padding(4).backgroundColor($r('app.color.line')).borderRadius(16)
+        if (this.error.length) { Text(this.error).fontColor($r('app.color.danger')).fontSize(14) }
+        Column({space: 12}) {
+          Text(this.pairing ? '设备配对' : '工作区地址').fontSize(19).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.body'))
+          Text(this.pairing ? '核对主机后提交，并在桌面批准此设备。' : '填写服务器或中继的 HTTPS 地址。')
+            .fontColor($r('app.color.muted')).fontSize(14)
+          TextInput({ placeholder: this.pairing ? 'HTTPS 地址（邀请未包含时填写）' : 'https://', text: this.origin })
+            .onChange((value: string) => { this.origin = value; this.token = ''; this.pin = ''; this.error = ''; })
+          if (this.pairing) {
+            if (this.manual) {
+              TextInput({placeholder:'邀请 ID', text:this.invite}).onChange((value: string) => { this.invite = value; })
+              TextInput({placeholder:'六位配对码', text:this.code}).type(InputType.Password).maxLength(6)
+                .onChange((value: string) => { this.code = value; })
+            } else {
+              TextInput({placeholder:'粘贴 aster://pair 邀请', text:this.link}).type(InputType.Password)
+                .onChange((value: string) => { this.link = value; })
+            }
+            TextInput({placeholder:'设备名称', text:this.name}).onChange((value: string) => { this.name = value; })
+            Button(this.manual ? '使用邀请链接' : '手动输入配对码').backgroundColor(Color.Transparent)
+              .fontColor($r('app.color.tint')).onClick(() => {
+                this.manual = !this.manual; this.link = ''; this.invite = ''; this.code = '';
+              })
+          } else {
+            TextInput({placeholder:'访问令牌', text:this.token}).type(InputType.Password)
+              .onChange((value: string) => { this.token = value; })
+            if (this.relay) {
+              TextInput({placeholder:'中继服务器公钥指纹', text:this.pin}).onChange((value: string) => { this.pin = value; })
+              Text('使用已导入应用目录的 CA 与设备证书。').fontSize(13).fontColor($r('app.color.muted'))
+            }
           }
-        }.padding(16).backgroundColor('#FFF3E1').borderRadius(14)
-      }
-    }, (item: Approval) => item.id + item.state)
-    ForEach(this.turns, (turn: Turn) => {
-      Column({space:8}) {
-        Text(turn.prompt).fontWeight(FontWeight.Bold)
-        Text(turn.state).fontSize(12).fontColor('#305EE9')
-        Text(turn.output).copyOption(CopyOptions.LocalDevice)
-        if (turn.error) { Text(turn.error).fontColor(Color.Red) }
-        if (this.role !== 'viewer' && (turn.state === 'queued' || turn.state === 'running')) {
-          Button('停止').onClick(() => { this.act('cancel', { id: turn.id }); })
+          Button(this.busy ? '连接中…' : this.pairing ? '申请配对' : '连接工作区')
+            .type(ButtonType.Normal).borderRadius(14).width('100%').height(48)
+            .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
+            .onClick(() => { if (this.pairing) this.confirmPair(); else this.connect(); })
+        }.padding(18).width('100%').backgroundColor($r('app.color.surface')).borderRadius(20)
+          .alignItems(HorizontalAlign.Start).enabled(!this.busy)
+        if (!this.pairing) {
+          Button(this.relay ? '收起证书中继' : '证书中继  ＋').backgroundColor($r('app.color.field'))
+            .fontColor($r('app.color.tint')).width('100%').onClick(() => { this.relay = !this.relay; this.pin = ''; })
+          if (this.fingerprint.length) {
+            Text('请在桌面核对指纹并授权').fontColor($r('app.color.warning')).fontWeight(FontWeight.Medium)
+            Text(this.fingerprint).fontFamily('monospace').fontSize(13).copyOption(CopyOptions.LocalDevice)
+          }
+          ForEach(this.hosts, (host: string) => {
+            Row({space: 8}) {
+              Button(host).layoutWeight(1).backgroundColor($r('app.color.surface')).fontColor($r('app.color.tint'))
+                .onClick(() => { this.connect(host); })
+              Button('移除').fontColor($r('app.color.danger')).backgroundColor(Color.Transparent)
+                .onClick(() => { this.getUIContext().getPromptAction().showDialog({
+                  title:'移除本地配对？', message:host + ' 的主机端授权需单独撤销。',
+                  buttons:[{text:'取消',color:'#78859D'},{text:'移除',color:'#BE3555'}]
+                }).then((choice) => { if (choice.index === 1) this.forget(host); }); })
+            }.width('100%')
+          }, (host: string) => host)
         }
-        if (turn.approval && turn.approval_details) {
-          Text(turn.approval_details)
-          Button('拒绝').onClick(() => { this.act('decide', { id: turn.approval!, allow: false }); })
-          Button('批准一次').onClick(() => { this.act('decide', { id: turn.approval!, allow: true }); })
-        }
-      }.padding(15).width('100%').backgroundColor('#FFFFFF').borderRadius(14).alignItems(HorizontalAlign.Start)
-    }, (turn:Turn) => turn.id + turn.state + turn.output.length.toString() + (turn.approval ?? ''))
-    if (this.role !== 'viewer') {
-      TextInput({ placeholder: '输入任务', text: this.draft }).onChange((v: string) => {
-        this.draft = v;
-        this.request = util.generateRandomUUID(true).toLowerCase();
-      })
-      Button('发送').enabled(this.draft.trim().length > 0).onClick(() => {
-        this.act('submit', { session: this.selected, prompt: this.draft, id: this.request });
-      })
-    }
+        Text('任务在远程服务器执行。关闭应用后可重新连接并查看进度。')
+          .fontColor($r('app.color.muted')).fontSize(13).textAlign(TextAlign.Center)
+      }.padding(18).width('100%').constraintSize({maxWidth: 720})
+    }.height('100%').width('100%')
   }
 
   build() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Row({ space: 14 }) {
-          Image($r('app.media.aster_mark')).width(54).height(54)
-          Column({ space: 3 }) {
-            Text('Aster').fontSize(26).fontWeight(FontWeight.Bold).fontColor('#182A46')
-            Text(this.connected ? this.origin : '连接远程工作区').fontSize(14).fontColor('#576D8A').maxLines(1)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        }.width('100%')
-        if (this.error.length > 0) { Text(this.error).fontColor(Color.Red) }
-        if (!this.connected) {
-          this.connection()
-        } else if (this.selected.length === 0) {
-          Button('断开').onClick(() => {
-            this.open('');
-            this.client = undefined;
-            this.connected = false;
-            this.sessions = [];
-          })
-          if (this.role !== 'viewer') {
-            ForEach(this.agents, (name:string) => {
-              Row() {
-                Radio({value:name,group:'agent'}).checked(this.agent === name)
-                  .onChange((checked:boolean) => { if(checked) this.agent = name; })
-                Text(name)
-              }
-            })
-            TextInput({placeholder:'会话标题',text:this.title}).onChange((v:string) => { this.title=v; })
-            Button('新建会话').onClick(() => { this.create(); })
-          }
-          TextInput({placeholder:'搜索会话',text:this.filter}).onChange((v:string) => {this.filter=v;})
-          ForEach(this.sessions, (item:Session) => {
-            if (!item.archived && item.title.includes(this.filter)) {
-              Button(item.title).width('100%').onClick(() => { this.open(item.id); })
-            }
-          }, (item:Session) => item.id + this.filter)
-        } else if (this.tools) {
-          this.project()
-        } else {
-          this.conversation()
-        }
-      }.width('100%').padding(20)
-    }.height('100%').backgroundColor('#F5F8FD')
+    Column() {
+      if (!this.connected) {
+        this.login()
+      } else if (!this.selected.length) {
+        Board({client: this.client!, origin: this.origin, active: this.active, onExit: () => { this.disconnect(); },
+          onOpen: (session: Session, status: HostStatus) => {
+            this.session = session; this.status = status; this.selected = session.id;
+          }})
+      } else {
+        Conversation({client: this.client!, session: this.session!, info: this.status!, active: this.active,
+          panel: $panel, onExit: () => { this.selected = ''; this.panel = 'thread'; }})
+      }
+    }.width('100%').height('100%').backgroundColor($r('app.color.background'))
   }
 }

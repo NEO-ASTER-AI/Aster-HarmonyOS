@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="176" height="126" viewBox="0 0 176 126">
+  <g transform="translate(88,63)">
+    <circle r="57" stroke="#52739D" stroke-opacity=".35" fill="none"/>
+    <circle r="45" stroke="#52739D" stroke-opacity=".35" fill="none"/>
+    <g transform="rotate(-32)"><ellipse ry="26" rx="68" fill="none" stroke="#83B8DC" stroke-opacity=".58"/><circle cx="-68" cy="0" r="2.7" fill="#85F8D2"/></g>
+    <g transform="rotate(32)"><ellipse ry="26" rx="63" fill="none" stroke="#83B8DC" stroke-opacity=".58"/><circle cx="58" cy="0" r="2.7" fill="#BCD9FF"/></g>
+    <g transform="rotate(-5)"><ellipse ry="26" rx="58" fill="none" stroke="#83B8DC" stroke-opacity=".58"/><circle cx="53" cy="0" r="2.7" fill="#BCD9FF"/></g>
+    <path transform="rotate(12)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#79F4D9"/>
+    <path transform="rotate(57)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#88ACFF"/>
+    <path transform="rotate(102)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#79F4D9"/>
+    <path transform="rotate(147)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#88ACFF"/>
+    <path transform="rotate(192)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#79F4D9"/>
+    <path transform="rotate(237)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#88ACFF"/>
+    <path transform="rotate(282)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#79F4D9"/>
+    <path transform="rotate(327)" d="M0 -5 L-7 -17 L0 -34 L7 -17Z" fill="#88ACFF"/>
+    <circle r="3" fill="white"/>
+  </g>
+</svg>

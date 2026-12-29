@@ -1,0 +1,52 @@
+{
+  "color": [
+    {
+      "name": "background",
+      "value": "#10141E"
+    },
+    {
+      "name": "surface",
+      "value": "#1B2231"
+    },
+    {
+      "name": "body",
+      "value": "#E8EDF7"
+    },
+    {
+      "name": "muted",
+      "value": "#ABBCD4"
+    },
+    {
+      "name": "accent",
+      "value": "#9AAFFF"
+    },
+    {
+      "name": "on_accent",
+      "value": "#10213B"
+    },
+    {
+      "name": "tint",
+      "value": "#B9C9FF"
+    },
+    {
+      "name": "field",
+      "value": "#29375B"
+    },
+    {
+      "name": "success",
+      "value": "#72E3C6"
+    },
+    {
+      "name": "warning",
+      "value": "#FFCD82"
+    },
+    {
+      "name": "danger",
+      "value": "#FF9AA9"
+    },
+    {
+      "name": "line",
+      "value": "#35405A"
+    }
+  ]
+}

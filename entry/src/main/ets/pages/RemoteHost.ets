@@ -3,6 +3,7 @@ import { http } from '@kit.NetworkKit';
 export interface Session {
   id: string;
   title: string;
+  agent: string;
   archived: boolean;
 }
 
@@ -14,17 +15,46 @@ export interface Turn {
   error: string | null;
   approval: string | null;
   approval_details: string | null;
+  files?: AttachmentInfo[];
+  memories?: NoteRef[];
 }
 
-export interface HostStatus { agents: string[]; role: string; }
+export interface Capabilities {
+  files: boolean; write_files: boolean; git: boolean; git_write: boolean; worktrees: boolean; terminal: boolean;
+}
+export interface HostStatus {
+  agents: string[]; role: string; cursor: number; access: Record<string, Capabilities>;
+}
+export interface BoardCard {
+  session: Session; preview: string; pending: number; queued: number; state: string;
+  turns: number; paused: boolean; origin: string; updated: number;
+}
+export interface NoteRef { id: string; revision: number; }
+export interface Note extends NoteRef {
+  title: string; text: string; scope: string; deleted: boolean;
+}
+export interface Download { base64: string; sha256: string; }
+export interface FileInput extends Download { name: string; }
+export interface AttachmentInfo { name: string; mime: string; sha256: string; bytes: number; }
+export interface FileMatch { path: string; line: number | null; preview: string; }
+export interface Matches { items: FileMatch[]; truncated: boolean; }
+export interface Screen { id: string; rows: number; cols: number; lines: string[]; after: number; cursor?: number[] | null; }
+export interface TerminalNotice { id: string; }
+export interface Usage { agent:string; provider:string; model:string; turns:number; input:number; output:number; }
+export interface Notice { session:string; title:string; kind:string; seq:number; seen:boolean; }
+interface Compose {
+  method: string; session: string; id: string; prompt: string; files: FileInput[]; memories: NoteRef[];
+}
+interface GitChange { operation: string; path?: string; message?: string; branch?: string; }
+export type Parameter = string | number | boolean | NoteRef | GitChange;
+
 export interface Approval { id:string; kind:string; state:string; details:string; }
 export interface Entry { name:string; directory:boolean; }
 export interface Credential { token:string; fingerprint:string; }
-export interface TerminalChunk { id:string; base64:string; }
 interface Operation {
   method:string;
   session:string;
-  action:Record<string, string | number | boolean>;
+  action:Record<string, Parameter>;
 }
 export interface EventInfo { seq: number; kind:string; text:string; }
 interface Result<T> { data: T; }
@@ -49,7 +79,26 @@ export class RemoteHost {
     return this.post<T>(JSON.stringify(args), false);
   }
 
-  async workspace<T>(session:string, op:string, args: Record<string, string | number | boolean> = {}):Promise<T> {
+  async compose(session: string, id: string, prompt: string, files: FileInput[], notes: NoteRef[]): Promise<Turn> {
+    const body: Compose = {method: 'compose', session: session, id: id, prompt: prompt, files: files, memories: notes};
+    return this.post<Turn>(JSON.stringify(body), false);
+  }
+
+  async memory<T>(session: string, op: string, args: Record<string, Parameter> = {}): Promise<T> {
+    args['op'] = op;
+    const body: Operation = {method: 'memory', session: session, action: args};
+    return this.post<T>(JSON.stringify(body), false);
+  }
+
+  async gitChange(session: string, op: string, value: string): Promise<Approval> {
+    const change: GitChange = { operation: op };
+    if (op === 'commit') change.message = value;
+    else if (op === 'stage' || op === 'unstage') change.path = value;
+    else change.branch = value;
+    return this.workspace<Approval>(session, 'git_write', {'change': change});
+  }
+
+  async workspace<T>(session:string, op:string, args: Record<string, Parameter> = {}):Promise<T> {
     args['op'] = op;
     const body:Operation={ method:'workspace', session:session, action:args };
     return this.post<T>(JSON.stringify(body),false);
@@ -59,7 +108,7 @@ export class RemoteHost {
     if(!/^[0-9]{6}$/.test(code) || !/^[0-9a-f-]{36}$/.test(id) || !name.trim().length) {
       throw new Error('请检查配对信息');
     }
-    const body:Record<string,string>={id:id,code:code,name:name};
+    const body:Record<string,string>={'id':id,'code':code,'name':name};
     return this.post<Credential>(JSON.stringify(body),true);
   }
 
@@ -92,6 +141,10 @@ export class RemoteHost {
         throw new Error('HTTP ' + response.responseCode);
       }
       return (JSON.parse(response.result as string) as Result<T>).data;
+    } catch (e) {
+      const message = (e as Error).message;
+      if (/^HTTP [0-9]{3}$/.test(message)) throw new Error(message);
+      throw new Error('主机请求未完成或返回格式有误');
     } finally {
       request.destroy();
     }
