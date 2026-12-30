@@ -73,7 +73,54 @@ interface FormResponse {
   method: string; session: string; task: string; id: string; action: string; values: Record<string,string[]>;
 }
 
+export interface PlanStep { text: string; state: string; priority: string | null; }
+export interface ToolActivity {
+  id: string; kind: string; name: string | null; state: string; started: number | null; updated: number;
+}
+export interface TurnProgress { plan: PlanStep[]; tools: ToolActivity[]; more_steps: boolean; more_tools: boolean; }
+export interface FocusEntry { text: string; state: string; }
+
+export function turnState(turn: Turn): string {
+  if (turn.state !== 'running') return turn.state;
+  if (turn.questions?.some((q: AgentQuestion) => q.state === 'pending')) return 'question';
+  return turn.approval ? 'approval' : turn.state;
+}
+export function progressSummary(data: TurnProgress): string {
+  const parts: string[] = [];
+  if (data.plan.length) {
+    const done = data.plan.filter((item:PlanStep) => item.state === 'completed').length;
+    parts.push('计划  ' + done + ' / ' + data.plan.length + (data.more_steps ? '+' : ''));
+  }
+  if (data.tools.length) parts.push('工具  ' + data.tools.length + (data.more_tools ? '+' : ''));
+  return parts.join('    ·    ');
+}
+export function toolLabel(kind: string): string {
+  switch (kind) {
+    case 'read': return '读取文件';
+    case 'exec': return '执行命令';
+    case 'edit': return '修改文件';
+    case 'search': return '搜索';
+    case 'fetch': return '获取资源';
+    case 'mcp': return 'MCP 工具';
+    case 'agent': return '协作任务';
+    case 'plan': return '更新计划';
+    default: return '工具调用';
+  }
+}
+export function progressFocus(data: TurnProgress): FocusEntry | undefined {
+  for (const state of ['failed', 'running', 'declined', 'unconfirmed', 'pending', 'cancelled']) {
+    const step = data.plan.find((row: PlanStep) => row.state === state);
+    if (step) return { text:step.text, state:state };
+    for (let i=data.tools.length-1; i>=0; i--) {
+      const tool = data.tools[i];
+      if (tool.state === state) return { text:toolLabel(tool.kind), state:state };
+    }
+  }
+  return undefined;
+}
+
 export interface Turn {
+  progress?: TurnProgress;
   questions?: AgentQuestion[];
   steerable?: boolean;
   steering?: SteeringReceipt[];

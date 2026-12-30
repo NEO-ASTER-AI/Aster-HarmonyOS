@@ -5,6 +5,8 @@ import { pickFile, saveFile, stage, Staged } from './Materials';
 import { NoteLibrary } from './NoteLibrary';
 import { ProjectTools } from './ProjectTools';
 import { AgentQuestion, PendingQuestion, ReplyField, pendingQuestion, initialReplies } from './RemoteHost';
+import { turnState } from './RemoteHost';
+import { ProgressPanel } from './ProgressPanel';
 import { QuestionPanel, receiptLabel } from './QuestionPanel';
 import { StatusBadge, receiptName, scopeName, requiresReview } from './Style';
 
@@ -22,6 +24,7 @@ export struct Conversation {
   @State offline: boolean = false;
   @State loading: boolean = true;
   @State turns: Turn[] = [];
+  @State expanded: string[] = [];
   @State question?: PendingQuestion = undefined;
   @State replies: ReplyField[] = [];
   @State answering: boolean = false;
@@ -231,8 +234,11 @@ export struct Conversation {
       Row({space:8}) {
         Image($r('app.media.aster_mark')).width(26).height(26).borderRadius(8)
         Text(this.session!.agent).fontWeight(FontWeight.Bold).layoutWeight(1)
-        StatusBadge({state:item.state})
+        StatusBadge({state:turnState(item)})
       }.width('100%')
+      if (item.progress && (item.progress.plan.length > 0 || item.progress.tools.length > 0)) {
+        ProgressPanel({task:item.id, data:item.progress, expanded:$expanded})
+      }
       if (item.questions) {
         ForEach(item.questions, (q:AgentQuestion) => {
           if (q.state !== 'pending') {
@@ -366,7 +372,7 @@ export struct Conversation {
         ForEach(this.turns.slice(-this.count), (item:Turn) => { this.turn(item) },
           (item:Turn) => item.id + item.state + item.output.length.toString() + item.prompt + (item.approval ?? '') +
             (item.questions ?? []).map((q: AgentQuestion) => q.id + q.state).join(',') +
-            JSON.stringify(item.steering ?? []) + (item.steerable ? '1' : '0'))
+            JSON.stringify(item.progress ?? null) + JSON.stringify(item.steering ?? []) + (item.steerable ? '1' : '0'))
       }.width('100%')
     }.layoutWeight(1).width('100%')
     if (!this.session!.archived && this.info!.role !== 'viewer') { this.composer(this.running()) }
