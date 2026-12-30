@@ -1,0 +1,54 @@
+name: HarmonyOS
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  harmony-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: actions/checkout@v4
+        with:
+          repository: NEO-ASTER-AI/Aster
+          path: .aster-core
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .aster-core
+      - run: cargo build --manifest-path .aster-core/Cargo.toml --locked -p aster-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harmony-fixture-linux
+          path: .aster-core/target/debug/aster-server
+          retention-days: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: harmony-fixture-linux
+          path: target/debug
+      - run: chmod +x target/debug/aster-server
+      - run: node tests/harmony-contract.mjs
+      - run: python3 -c "from pathlib import Path; import json; [json.loads(p.read_text()) for p in Path('apps/harmony').rglob('*.json*')]"
+  openharmony:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Inspect OpenHarmony API 23 and test disposable signatures
+        run: python3 scripts/open-harmony.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openharmony-api23-unsigned
+          path: target/open-harmony/Aster-OpenHarmony-23-unsigned.hap
+          if-no-files-found: error
