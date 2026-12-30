@@ -7,7 +7,11 @@ export interface Session {
   archived: boolean;
 }
 
+export interface SteeringReceipt { id: string; state: string; text: string; }
+
 export interface Turn {
+  steerable?: boolean;
+  steering?: SteeringReceipt[];
   id: string;
   prompt: string;
   output: string;
@@ -167,6 +171,10 @@ export class RemoteHost {
     const body: AgentRequest = { method: 'control_agent', agent: profile.name,
       revision: state.revision, action: action };
     await this.post<void>(JSON.stringify(body), false);
+  }
+
+  async steer(session: string, task: string, id: string, text: string): Promise<void> {
+    await this.call<void>('steer', {'session':session, 'task':task, 'id':id, 'text':text});
   }
 
   async compose(session: string, id: string, prompt: string, files: FileInput[], notes: NoteRef[]): Promise<Turn> {

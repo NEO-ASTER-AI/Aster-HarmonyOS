@@ -15,6 +15,14 @@ export function statusName(value: string): string {
   return states[value] ?? value;
 }
 
+export function receiptName(value: string): string {
+  const names: Record<string,string> = {
+    'pending': '等待发送', 'sending': '等待回执', 'injected': '已送达', 'rejected': 'Agent 已拒绝',
+    'prompt_required': '需另发一轮', 'unsent': '未发送'
+  };
+  return names[value] ?? '送达未知';
+}
+
 export function scopeName(value: string): string {
   if (value === 'project') return '同项目';
   if (value === 'host') return '整台主机';

@@ -1,10 +1,10 @@
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
-import { RemoteHost, HostStatus, Session, EventInfo, Turn, Approval, Note, NoteRef, Download, FileInput, AttachmentInfo } from './RemoteHost';
+import { RemoteHost, HostStatus, Session, EventInfo, Turn, SteeringReceipt, Approval, Note, NoteRef, Download, FileInput, AttachmentInfo } from './RemoteHost';
 import { pickFile, saveFile, stage, Staged } from './Materials';
 import { NoteLibrary } from './NoteLibrary';
 import { ProjectTools } from './ProjectTools';
-import { StatusBadge, scopeName, requiresReview } from './Style';
+import { StatusBadge, receiptName, scopeName, requiresReview } from './Style';
 
 interface Difference { path: string; operation: string; before: string | null; after: string | null; }
 
@@ -106,8 +106,16 @@ export struct Conversation {
       this.error = '';
     } catch (_) { this.error = '未能保存文件，请检查完整性和写入权限'; }
   }
-  async send(): Promise<void> {
+  running(): Turn | undefined {
+    return this.turns.find((item: Turn) => item.state === 'running');
+  }
+  async send(task: string = ''): Promise<void> {
     if (this.sending || this.draft.trim().length === 0) return;
+    if (task && (this.files.length || this.notes.length ||
+        util.TextEncoder.create('utf-8').encodeInto(this.draft).length > 16384)) {
+      this.error = '补充指令只接受 16 KiB 以内的文字';
+      return;
+    }
     const id = this.request;
     this.sending = true;
     try {
@@ -118,14 +126,15 @@ export struct Conversation {
       }
       const files = this.files.map((item: Staged): FileInput => item.file);
       const sid = this.session!.id;
-      if (files.length || notes.length) await this.client!.compose(sid,id,this.draft,files,notes);
+      if (task) await this.client!.steer(sid,task,id,this.draft);
+      else if (files.length || notes.length) await this.client!.compose(sid,id,this.draft,files,notes);
       else await this.client!.call<Turn>('submit',{'session':sid,'id':id,'prompt':this.draft});
       if (this.request === id) {
         this.draft = ''; this.notes = []; this.files = []; this.invalidate();
       }
       this.error = '';
       this.restart();
-    } catch (_) { this.error = '未能发送，请核对连接、附件和记忆版本'; }
+    } catch (_) { this.error = task ? '未能确认送达，请检查本轮回执。草稿已保留。' : '未能发送，请核对连接、附件和记忆版本'; }
     finally { this.sending = false; }
   }
   difference(text:string): Difference | undefined {
@@ -173,6 +182,17 @@ export struct Conversation {
       }
     }.width('94%').alignSelf(ItemAlign.End).padding(15).backgroundColor($r('app.color.field')).borderRadius(18)
       .alignItems(HorizontalAlign.Start)
+    if (item.steering) {
+      ForEach(item.steering, (note:SteeringReceipt) => {
+        Column({space:6}) {
+          Text('本轮补充  ·  ' + receiptName(note.state)).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor(note.state === 'injected' ? $r('app.color.success') :
+              (note.state === 'sending' || note.state === 'pending' ? $r('app.color.tint') : $r('app.color.warning')))
+          Text(note.text).fontSize(16).copyOption(CopyOptions.LocalDevice)
+        }.width('94%').alignSelf(ItemAlign.End).padding(15).backgroundColor($r('app.color.surface'))
+          .borderRadius(18).alignItems(HorizontalAlign.Start)
+      }, (note:SteeringReceipt) => note.id + note.state)
+    }
     Column({space:10}) {
       Row({space:8}) {
         Image($r('app.media.aster_mark')).width(26).height(26).borderRadius(8)
@@ -240,8 +260,17 @@ export struct Conversation {
   }
 
   @Builder
-  composer() {
+  composer(current: Turn | undefined) {
     Column({space:8}) {
+      if (current && current.steerable && !current.approval && !this.notes.length && !this.files.length) {
+        Row() {
+          Text('执行中').fontColor($r('app.color.success')).fontWeight(FontWeight.Medium).fontSize(14)
+          Blank()
+          Button('补充本轮').enabled(!this.sending && this.draft.trim().length > 0)
+            .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
+            .onClick(() => { this.send(current.id); })
+        }.width('100%')
+      }
       if (this.notes.length + this.files.length > 0) {
         Button(this.files.length.toString() + ' 个文件  ·  ' + this.notes.length.toString() + ' 条记忆   预览')
           .fontSize(14).fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
@@ -257,7 +286,7 @@ export struct Conversation {
         Button('记忆库').fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
           .onClick(() => { this.panel = 'notes'; })
         Blank()
-        Button(this.sending ? '发送中' : '发送').enabled(!this.sending && this.draft.trim().length > 0)
+        Button(this.sending ? '发送中' : (current ? '排队' : '发送')).enabled(!this.sending && this.draft.trim().length > 0)
           .fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent'))
           .onClick(() => { this.send(); })
       }.width('100%')
@@ -282,10 +311,11 @@ export struct Conversation {
           Button('更多历史').onClick(() => { this.count += 30; })
         }
         ForEach(this.turns.slice(-this.count), (item:Turn) => { this.turn(item) },
-          (item:Turn) => item.id + item.state + item.output.length.toString() + item.prompt + (item.approval ?? ''))
+          (item:Turn) => item.id + item.state + item.output.length.toString() + item.prompt + (item.approval ?? '') +
+            JSON.stringify(item.steering ?? []) + (item.steerable ? '1' : '0'))
       }.width('100%')
     }.layoutWeight(1).width('100%')
-    if (!this.session!.archived && this.info!.role !== 'viewer') { this.composer() }
+    if (!this.session!.archived && this.info!.role !== 'viewer') { this.composer(this.running()) }
   }
   title(): string {
     if (this.panel === 'notes') return '记忆库';
