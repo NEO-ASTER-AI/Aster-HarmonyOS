@@ -32,7 +32,7 @@ jobs:
           path: target/debug
       - run: chmod +x target/debug/aster-server
       - run: node tests/harmony-contract.mjs
-      - run: python3 -c "from pathlib import Path; import json; [json.loads(p.read_text()) for p in Path('apps/harmony').rglob('*.json*')]"
+      - run: python3 -c "from pathlib import Path; import json; files=list(Path('.').glob('*.json*')); [files.extend(Path(base).rglob('*.json*')) for base in ('AppScope','entry','hvigor')]; [json.loads(p.read_text()) for p in files]"
   openharmony:
     runs-on: ubuntu-latest
     timeout-minutes: 35

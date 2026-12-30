@@ -65,7 +65,7 @@ def install_tools(work):
 
 def stage(work):
     project = work / "project"
-    source = ROOT / "apps" / "harmony"
+    source = ROOT
     for part in ("AppScope", "hvigor", "entry/src"):
         shutil.copytree(source / part, project / part)
     for part in (Path("."), Path("entry")):
@@ -116,7 +116,7 @@ exec "$ASTER_JAVA_RUNNER" "$@"
 
 
 def verify(hap):
-    source = json.loads((ROOT / "apps/harmony/AppScope/app.json5").read_text())["app"]
+    source = json.loads((ROOT / "AppScope/app.json5").read_text())["app"]
     with ZipFile(hap) as archive:
         if archive.testzip():
             raise RuntimeError("HAP content damaged")

@@ -11,12 +11,12 @@ import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 
-const pages = 'apps/harmony/entry/src/main/ets/pages/'
+const pages = 'entry/src/main/ets/pages/'
 const raw = await readFile(pages+'RemoteHost.ets','utf8')
 const pairing = stripTypeScriptTypes(await readFile(pages+'Pairing.ets','utf8'))
 const { parseInvitation } = await import('data:text/javascript;base64,' + Buffer.from(pairing).toString('base64'))
 globalThis.AppStorage = { values:new Map(), setOrCreate(key,value) { this.values.set(key,value) } }
-const ability = stripTypeScriptTypes((await readFile('apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets','utf8'))
+const ability = stripTypeScriptTypes((await readFile('entry/src/main/ets/entryability/EntryAbility.ets','utf8'))
   .replace("import { UIAbility, Want } from '@kit.AbilityKit';", 'const UIAbility = class {};')
   .replace("import { hilog } from '@kit.PerformanceAnalysisKit';", 'const hilog = { error() {} };')
   .replace("import { window } from '@kit.ArkUI';", ''))

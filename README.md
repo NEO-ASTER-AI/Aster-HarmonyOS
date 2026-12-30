@@ -4,7 +4,7 @@ Aster 的原生 HarmonyOS 客户端，使用 Stage 模型、ArkUI 和 ArkTS。Se
 
 ## 构建与验证
 
-原生工程位于 `apps/harmony`。OpenHarmony API 23 的独立构建需要 Linux x86_64、Node 26、JDK、curl、tar 和 unzip：
+原生工程位于仓库根目录。OpenHarmony API 23 的独立构建需要 Linux x86_64、Node 26、JDK、curl、tar 和 unzip：
 
 ```sh
 python3 scripts/open-harmony.py

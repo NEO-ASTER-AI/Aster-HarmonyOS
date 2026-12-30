@@ -87,7 +87,7 @@ class HapTool:
             raise ValueError("Unexpected embedded certificate chain")
 
     def sign(self, source, chain, profile, store, alias, temporary_password=None):
-        app = json.loads((ROOT / "apps/harmony/AppScope/app.json5").read_text())["app"]
+        app = json.loads((ROOT / "AppScope/app.json5").read_text())["app"]
         with ZipFile(source) as archive:
             manifest = json.loads(archive.read("module.json"))
         if any(manifest["app"][k] != app[k] for k in ("bundleName", "versionCode", "versionName")):
@@ -134,7 +134,7 @@ def test_signing(jar, source):
         chain = folder / "app.cer"
         cert = chain.read_text().split("-----END CERTIFICATE-----")[0] + "-----END CERTIFICATE-----\n"
         now = int(time.time())
-        bundle = json.loads((ROOT / "apps/harmony/AppScope/app.json5").read_text())["app"]["bundleName"]
+        bundle = json.loads((ROOT / "AppScope/app.json5").read_text())["app"]["bundleName"]
         template = {
             "version-name": "2.0.0", "version-code": 2, "uuid": str(uuid.uuid4()), "type": "debug",
             "validity": {"not-before": now - 1, "not-after": now + 7200},
