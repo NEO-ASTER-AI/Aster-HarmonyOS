@@ -1,5 +1,6 @@
 import { RemoteHost, BoardCard, HostStatus, Session, Notice, EventInfo } from './RemoteHost';
 import { ActivityCenter, ActivityDetail } from './ActivityCenter';
+import { AgentDirectory } from './AgentDirectory';
 import { UsagePanel } from './UsagePanel';
 import { roleName, StatusBadge } from './Style';
 
@@ -201,6 +202,9 @@ export struct Board {
         Button('收件箱' + (this.unread() > 0 ? '  ·  ' + this.unread().toString() : ''))
           .fontSize(15).layoutWeight(1).height(46).type(ButtonType.Normal).borderRadius(14)
           .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field')).onClick(() => { this.enter('收件箱'); })
+        Button('Agent').fontSize(15).layoutWeight(1).height(46).type(ButtonType.Normal).borderRadius(14)
+          .accessibilityText('Agent 管理').fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
+          .onClick(() => { this.enter('Agent 管理'); })
         Button('模型用量').fontSize(15).layoutWeight(1).height(46).type(ButtonType.Normal).borderRadius(14)
           .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field')).onClick(() => { this.enter('模型用量'); })
       }.width('100%')
@@ -293,6 +297,14 @@ export struct Board {
     if (this.page() === '收件箱') {
       ActivityCenter({ client:this.client, notices:this.notices, filter:$inboxFilter,
         changed: () => { this.refresh(); }, show: (item:Notice) => { this.show(item); } })
+    } else if (this.page() === 'Agent 管理') {
+      AgentDirectory({ client:this.client, info:this.info!, active:this.active, changed: () => { this.refresh(); },
+        create: (name:string) => {
+          this.trail = [];
+          this.edit('新建会话');
+          this.agent = name;
+        }
+      })
     } else if (this.page() === '模型用量') {
       UsagePanel({ client:this.client, cards:this.cards, active:this.active, signal:this.signal })
     } else if (this.page() !== '工作区') {

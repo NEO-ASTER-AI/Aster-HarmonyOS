@@ -22,9 +22,43 @@ export interface Turn {
 export interface Capabilities {
   files: boolean; write_files: boolean; git: boolean; git_write: boolean; worktrees: boolean; terminal: boolean;
 }
+export interface AgentRuntime {
+  revision: number; enabled: boolean; concurrency: number | null; workers: number;
+  sessions: number; queued: number; active: string[]; cancelling: number; approvals: number;
+}
+export interface AgentProfile {
+  name: string; protocol: string; discovered: boolean; model?: string; provider?: string; runtime?: AgentRuntime;
+}
+interface AgentCommand {
+  op: string; concurrency?: number | null; active?: string[];
+}
+interface AgentRequest {
+  method: string; agent: string; revision: number; action: AgentCommand;
+}
 export interface HostStatus {
+  agent_details?: AgentProfile[];
   agents: string[]; role: string; cursor: number; access: Record<string, Capabilities>;
 }
+export function agentProfiles(info: HostStatus): AgentProfile[] {
+  if (info.agent_details && info.agent_details.length > 0) return info.agent_details;
+  return info.agents.map((name: string): AgentProfile => {
+    const item: AgentProfile = { name: name, protocol: '', discovered: false };
+    return item;
+  });
+}
+
+export function agentLabel(s: AgentRuntime): string {
+  if (s.cancelling > 0) return 'cancelling';
+  if (!s.enabled) return s.active.length > 0 ? '等待收尾' : 'paused_run';
+  if (s.approvals > 0) return 'pending';
+  if (s.active.length > 0) return 'running';
+  return s.queued > 0 ? 'queued' : 'ready';
+}
+
+export function mayControl(role: string): boolean {
+  return role === 'admin' || role === 'maintainer';
+}
+
 export interface BoardCard {
   session: Session; preview: string; pending: number; queued: number; state: string;
   turns: number; paused: boolean; origin: string; updated: number;
@@ -115,6 +149,24 @@ export class RemoteHost {
   async call<T>(method: string, args: Record<string, string | number | boolean> = {}): Promise<T> {
     args['method'] = method;
     return this.post<T>(JSON.stringify(args), false);
+  }
+
+  async controlAgent(profile: AgentProfile, op: string, limit: number | null = null): Promise<void> {
+    const state = profile.runtime;
+    if (!state) throw new Error('该主机不支持调度控制');
+    const action: AgentCommand = { op: op };
+    if (op === 'limit') {
+      if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > state.workers))
+        throw new Error('并发上限超出范围');
+      action.concurrency = limit;
+    } else if (op === 'stop' || op === 'restart') {
+      action.active = state.active.slice();
+    } else if (op !== 'drain' && op !== 'resume') {
+      throw new Error('未知调度操作');
+    }
+    const body: AgentRequest = { method: 'control_agent', agent: profile.name,
+      revision: state.revision, action: action };
+    await this.post<void>(JSON.stringify(body), false);
   }
 
   async compose(session: string, id: string, prompt: string, files: FileInput[], notes: NoteRef[]): Promise<Turn> {
