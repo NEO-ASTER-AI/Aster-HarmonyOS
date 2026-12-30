@@ -16,7 +16,14 @@
       "label": "$string:app_name",
       "startWindowIcon": "$media:aster",
       "startWindowBackground": "$color:background",
-      "skills": [{ "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] }]
+      "skills": [
+        { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
+        {
+          "entities": ["entity.system.default", "entity.system.browsable"],
+          "actions": ["ohos.want.action.viewData"],
+          "uris": [{ "scheme": "aster", "host": "pair" }]
+        }
+      ]
     }]
   }
 }

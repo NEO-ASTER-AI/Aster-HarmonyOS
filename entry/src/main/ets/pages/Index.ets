@@ -9,6 +9,7 @@ import { Conversation } from './Conversation';
 @Entry
 @Component
 struct Index {
+  @StorageLink('asterInvitation') incoming: string = '';
   @State origin: string = '';
   @State token: string = '';
   @State pin: string = '';
@@ -33,9 +34,26 @@ struct Index {
   private status?: HostStatus;
   private version: number = 0;
 
-  aboutToAppear(): void { this.saved(); }
+  aboutToAppear(): void { this.saved(); this.receiveInvitation(); }
   onPageHide(): void { this.active = false; }
-  onPageShow(): void { this.active = true; }
+  onPageShow(): void { this.active = true; this.receiveInvitation(); }
+  receiveInvitation(): void {
+    if (!this.incoming.length) return;
+    const link = this.incoming;
+    this.incoming = '';
+    if (this.busy) { this.error = '请等待当前操作完成后重新扫码'; return; }
+    try {
+      const invite = parseInvitation(link, this.origin, '', '');
+      if (this.connected) this.disconnect();
+      this.pairing = true;
+      this.manual = false;
+      this.link = link;
+      this.origin = invite.origin;
+      this.error = '';
+    } catch (_) {
+      if (!this.connected) { this.pairing = true; this.error = '扫码邀请无效，请检查链接'; }
+    }
+  }
   onBackPress(): boolean {
     if (this.panel !== 'thread') { this.panel = 'thread'; return true; }
     if (this.selected.length > 0) { this.selected = ''; return true; }
