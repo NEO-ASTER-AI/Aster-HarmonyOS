@@ -4,6 +4,8 @@ import { RemoteHost, HostStatus, Session, EventInfo, Turn, SteeringReceipt, Appr
 import { pickFile, saveFile, stage, Staged } from './Materials';
 import { NoteLibrary } from './NoteLibrary';
 import { ProjectTools } from './ProjectTools';
+import { AgentQuestion, PendingQuestion, ReplyField, pendingQuestion, initialReplies } from './RemoteHost';
+import { QuestionPanel, receiptLabel } from './QuestionPanel';
 import { StatusBadge, receiptName, scopeName, requiresReview } from './Style';
 
 interface Difference { path: string; operation: string; before: string | null; after: string | null; }
@@ -20,6 +22,9 @@ export struct Conversation {
   @State offline: boolean = false;
   @State loading: boolean = true;
   @State turns: Turn[] = [];
+  @State question?: PendingQuestion = undefined;
+  @State replies: ReplyField[] = [];
+  @State answering: boolean = false;
   @State approvals: Approval[] = [];
   @State draft: string = '';
   @State notes: Note[] = [];
@@ -51,6 +56,14 @@ export struct Conversation {
         if (epoch !== this.generation) return;
         const follow = this.loading || (this.panel === 'thread' && this.scroller.isAtEnd());
         this.turns = replies;
+        const pending = pendingQuestion(replies, sid);
+        if (pending?.item.id !== this.question?.item.id) {
+          if (this.panel === 'answer') this.panel = 'thread';
+          this.question = pending;
+          this.replies = pending ? initialReplies(pending.item) : [];
+          this.answering = false;
+          this.error = '';
+        }
         this.approvals = approvals.filter((item: Approval) => item.state === 'pending');
         this.loading = false;
         this.offline = false;
@@ -72,6 +85,27 @@ export struct Conversation {
       if (epoch !== this.generation) return;
       this.offline = true;
       setTimeout(() => { this.refresh(epoch,-1,true); }, 2500);
+    }
+  }
+
+  async sendReply(action: string): Promise<void> {
+    const request = this.question;
+    if (!request || this.answering || this.offline) return;
+    this.answering = true;
+    try {
+      await this.client!.answerQuestion(request, action, this.replies);
+      if (this.question?.item.id !== request.item.id) return;
+      this.error = '';
+      this.panel = 'thread';
+      this.replies = [];
+      this.question = undefined;
+      this.restart();
+    } catch (_) {
+      if (this.question?.item.id === request.item.id) {
+        this.error = '回答未确认，请检查问题状态、填写范围和连接';
+        this.answering = false;
+        this.restart();
+      }
     }
   }
 
@@ -199,6 +233,14 @@ export struct Conversation {
         Text(this.session!.agent).fontWeight(FontWeight.Bold).layoutWeight(1)
         StatusBadge({state:item.state})
       }.width('100%')
+      if (item.questions) {
+        ForEach(item.questions, (q:AgentQuestion) => {
+          if (q.state !== 'pending') {
+            Text(receiptLabel(q.state) + '  ·  ' + q.form.message).fontSize(14)
+              .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.muted'))
+          }
+        }, (q:AgentQuestion) => q.id + q.state)
+      }
       if (item.output.length) {
         Text(item.output.slice(0,32768)).fontSize(15).lineHeight(23).copyOption(CopyOptions.LocalDevice)
         if (item.output.length > 32768) { Text('长回复已折叠，原文保留在服务器。').fontSize(13) }
@@ -296,6 +338,17 @@ export struct Conversation {
 
   @Builder
   timeline() {
+    if (this.question && !this.session!.archived && this.info!.role !== 'viewer') {
+      Row({space:8}) {
+        Column({space:4}) {
+          Text(this.question!.item.agent + '  ·  等待回答').fontSize(13).fontColor($r('app.color.warning'))
+          Text(this.question!.item.form.message).fontWeight(FontWeight.Medium).maxLines(2)
+            .textOverflow({overflow:TextOverflow.Ellipsis})
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Button('查看问题').backgroundColor($r('app.color.field')).fontColor($r('app.color.tint'))
+          .onClick(() => { this.panel = 'answer'; })
+      }.width('100%').padding(14).backgroundColor($r('app.color.surface')).borderRadius(18)
+    }
     Scroll(this.scroller) {
       Column({space:12}) {
         if (this.loading) { LoadingProgress().height(36).width(36) }
@@ -312,12 +365,14 @@ export struct Conversation {
         }
         ForEach(this.turns.slice(-this.count), (item:Turn) => { this.turn(item) },
           (item:Turn) => item.id + item.state + item.output.length.toString() + item.prompt + (item.approval ?? '') +
+            (item.questions ?? []).map((q: AgentQuestion) => q.id + q.state).join(',') +
             JSON.stringify(item.steering ?? []) + (item.steerable ? '1' : '0'))
       }.width('100%')
     }.layoutWeight(1).width('100%')
     if (!this.session!.archived && this.info!.role !== 'viewer') { this.composer(this.running()) }
   }
   title(): string {
+    if (this.panel === 'answer') return '回答问题';
     if (this.panel === 'notes') return '记忆库';
     if (this.panel === 'tools') return '工作区';
     if (this.panel === 'preview') return '任务上下文';
@@ -326,7 +381,7 @@ export struct Conversation {
   build() {
     Column({space:12}) {
       Row({space:10}) {
-        Button(this.panel === 'thread' ? '‹' : '完成').accessibilityText('返回')
+        Button(this.panel === 'thread' ? '‹' : this.panel === 'answer' ? '返回对话' : '完成').accessibilityText('返回')
           .fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
           .onClick(() => { if (this.panel === 'thread') this.onExit?.(); else this.panel = 'thread'; })
         Text(this.title()).fontWeight(FontWeight.Bold).fontSize(18).layoutWeight(1)
@@ -339,6 +394,10 @@ export struct Conversation {
       if (this.error.length) { Text(this.error).fontColor($r('app.color.danger')) }
       if (this.offline) { Text('连接中断，正在重试…').fontColor($r('app.color.warning')) }
       if (this.panel === 'preview') { this.preview() }
+      else if (this.panel === 'answer' && this.question) {
+        QuestionPanel({item:this.question!.item, rows:$replies, disabled:this.answering || this.offline,
+          onSubmit:(action:string) => { this.sendReply(action); }}).layoutWeight(1)
+      }
       else if (this.panel === 'notes') {
         NoteLibrary({client:this.client!,sid:this.session!.id,role:this.info!.role,selected:$notes,
           onChanged:() => { this.invalidate(); }}).layoutWeight(1)

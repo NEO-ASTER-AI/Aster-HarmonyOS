@@ -2,13 +2,13 @@ import { RemoteHost, Notice, RunDetail, WorkflowStep, Revision, Annotation } fro
 import { StatusBadge } from './Style';
 
 function category(kind: string): string {
-  if (kind === 'PermissionRequested' || kind === 'WorkflowQuestion') return '待办';
+  if (kind === 'PermissionRequested' || kind === 'AgentQuestion' || kind === 'WorkflowQuestion') return '待办';
   if (kind.endsWith('Failed') || kind === 'TaskInterrupted') return '异常';
   return '其他';
 }
 function noticeName(kind: string): string {
   const names: Record<string, string> = {
-    'PermissionRequested': '请求审批', 'WorkflowQuestion': '等待回答',
+    'PermissionRequested': '请求审批', 'AgentQuestion': 'Agent 提问', 'WorkflowQuestion': '等待回答',
     'TaskCompleted': '任务完成', 'TaskInterrupted': '任务中断', 'TaskFailed': '执行失败',
     'FileWriteCompleted': '文件已更新', 'FileWriteFailed': '写入失败',
     'WorkflowFailed': '工作流失败', 'WorkflowCompleted': '工作流完成', 'ArtifactCommented': '产物有新评论'
@@ -67,7 +67,7 @@ export struct ActivityCenter {
         Button(item.seen ? '标为未读' : '标为已读').fontSize(13)
           .fontColor($r('app.color.tint')).backgroundColor(Color.Transparent).enabled(!this.busy)
           .onClick(() => { this.mark(item); })
-        Button(item.kind === 'WorkflowQuestion' ? '查看提问' : item.kind === 'ArtifactCommented' ? '查看评论' : '查看')
+        Button(item.kind === 'AgentQuestion' || item.kind === 'WorkflowQuestion' ? '查看提问' : item.kind === 'ArtifactCommented' ? '查看评论' : '查看')
           .fontSize(13).fontColor($r('app.color.tint')).backgroundColor($r('app.color.field')).enabled(!this.busy)
           .onClick(() => { this.mark(item, true); })
       }.width('100%')

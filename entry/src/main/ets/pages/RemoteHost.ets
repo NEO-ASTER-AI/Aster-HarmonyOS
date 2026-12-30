@@ -9,7 +9,72 @@ export interface Session {
 
 export interface SteeringReceipt { id: string; state: string; text: string; }
 
+export interface QuestionOption { value: string; label: string; hint: string; }
+export interface QuestionField {
+  key: string; label: string; description: string; kind: string; required: boolean;
+  free_text: boolean; options: QuestionOption[]; min: number | null; max: number | null; initial: string[];
+}
+export interface QuestionForm { message: string; fields: QuestionField[]; }
+export interface AgentQuestion { id: string; agent: string; form: QuestionForm; state: string; }
+export interface ReplyField { key: string; selection: string[]; extra: string; }
+export interface PendingQuestion { item: AgentQuestion; task: string; session: string; }
+
+export function pendingQuestion(history: Turn[], session: string): PendingQuestion | undefined {
+  for (const turn of history) {
+    if (turn.state !== 'running' || !turn.questions) continue;
+    for (const item of turn.questions) {
+      if (item.state === 'pending') return { item: item, task: turn.id, session: session };
+    }
+  }
+  return undefined;
+}
+
+export function initialReplies(question: AgentQuestion): ReplyField[] {
+  return question.form.fields.map((field: QuestionField): ReplyField => {
+    const initial: ReplyField = { key: field.key, selection: field.initial.slice(), extra: '' };
+    return initial;
+  });
+}
+
+export function toggleChoice(field: QuestionField, row: ReplyField, option: string): ReplyField {
+  let next: string[] = [];
+  if (row.selection.includes(option)) next = row.selection.filter((entry: string) => entry !== option);
+  else if (field.kind === 'multi') next = row.selection.concat([option]);
+  else next = [option];
+  return { key: field.key, selection: next, extra: '' };
+}
+
+function fits(field: QuestionField, input: number): boolean {
+  return Number.isFinite(input) && (field.min === null || input >= field.min) &&
+    (field.max === null || input <= field.max);
+}
+
+function validField(field: QuestionField, values: string[]): boolean {
+  if (values.length === 0) return !field.required;
+  if (values.length > 32 || (field.kind !== 'multi' && values.length > 1) ||
+    values.some((text: string) => text.trim().length === 0)) return false;
+  const first = values[0];
+  if (field.kind === 'boolean') return first === 'true' || first === 'false';
+  if (field.kind === 'text') return fits(field, Array.from(first).length);
+  if (field.kind === 'integer') return /^[+-]?\d+$/.test(first) && Number.isSafeInteger(Number(first)) && fits(field, Number(first));
+  if (field.kind === 'number') return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(first) && fits(field, Number(first));
+  if (field.kind !== 'multi' && field.kind !== 'select') return false;
+  return fits(field,values.length) && values.every((value: string) =>
+    field.free_text || field.options.some((opt: QuestionOption) => opt.value === value));
+}
+
+export function repliesValid(question: AgentQuestion, rows: ReplyField[]): boolean {
+  if (question.state !== 'pending' || question.form.fields.length !== rows.length) return false;
+  return question.form.fields.every((field: QuestionField, index: number) =>
+    rows[index].key === field.key && validField(field,rows[index].selection));
+}
+
+interface FormResponse {
+  method: string; session: string; task: string; id: string; action: string; values: Record<string,string[]>;
+}
+
 export interface Turn {
+  questions?: AgentQuestion[];
   steerable?: boolean;
   steering?: SteeringReceipt[];
   id: string;
@@ -170,6 +235,22 @@ export class RemoteHost {
     }
     const body: AgentRequest = { method: 'control_agent', agent: profile.name,
       revision: state.revision, action: action };
+    await this.post<void>(JSON.stringify(body), false);
+  }
+
+  async answerQuestion(target: PendingQuestion, action: string, rows: ReplyField[]): Promise<void> {
+    const values: Record<string,string[]> = {};
+    if (action === 'accept') {
+      if (!repliesValid(target.item, rows)) throw new Error('请检查回答');
+      for (const row of rows) {
+        if (row.key === '__proto__') throw new Error('不支持的字段');
+        if (row.selection.length) values[row.key] = row.selection.slice();
+      }
+    } else if (action !== 'decline' && action !== 'cancel') {
+      throw new Error('未知回应');
+    }
+    const body: FormResponse = { method: 'answer_question', session: target.session, task: target.task,
+      id: target.item.id, action: action, values: values };
     await this.post<void>(JSON.stringify(body), false);
   }
 
