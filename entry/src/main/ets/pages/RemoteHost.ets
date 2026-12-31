@@ -5,7 +5,10 @@ export interface Session {
   title: string;
   agent: string;
   archived: boolean;
+  project?: string;
 }
+
+export interface HostProject { id: string; title: string; agents: string[]; }
 
 export interface SteeringReceipt { id: string; state: string; text: string; }
 
@@ -83,7 +86,8 @@ export interface FocusEntry { text: string; state: string; }
 export function turnState(turn: Turn): string {
   if (turn.state !== 'running') return turn.state;
   if (turn.questions?.some((q: AgentQuestion) => q.state === 'pending')) return 'question';
-  return turn.approval ? 'approval' : turn.state;
+  const decided = turn.decision !== null && turn.decision !== undefined;
+  return turn.approval && !decided ? 'approval' : turn.state;
 }
 export function progressSummary(data: TurnProgress): string {
   const parts: string[] = [];
@@ -131,6 +135,7 @@ export interface Turn {
   error: string | null;
   approval: string | null;
   approval_details: string | null;
+  decision?: boolean | null;
   files?: AttachmentInfo[];
   memories?: NoteRef[];
 }
@@ -153,7 +158,33 @@ interface AgentRequest {
 }
 export interface HostStatus {
   agent_details?: AgentProfile[];
+  projects?: HostProject[];
+  project_registration?: boolean;
+  managed_project_access?: boolean;
+  project_access?: Record<string, Capabilities>;
+  configured_projects?: string[];
   agents: string[]; role: string; cursor: number; access: Record<string, Capabilities>;
+}
+export function projectAgents(info: HostStatus | undefined, id: string): string[] {
+  if (!info) return [];
+  if (!id.length) return info.agents;
+  return info.projects?.find((project: HostProject) => project.id === id)?.agents ?? [];
+}
+export function workspaceAvailable(info: HostStatus, session: Session): boolean {
+  if (!session.project) return true;
+  if (!info.projects) return false;
+  return projectAgents(info, session.project).includes(session.agent);
+}
+export function sessionAccess(info: HostStatus | undefined, session: Session): Capabilities | undefined {
+  if (!info) return undefined;
+  const agent = info.access?.[session.agent];
+  const project = session.project;
+  if (!project) return agent;
+  const configured = info.configured_projects !== undefined ?
+    info.configured_projects.includes(project) : info.managed_project_access === true;
+  if (!workspaceAvailable(info, session)) return undefined;
+  if (!configured) return agent;
+  return info.project_access?.[project];
 }
 export function agentProfiles(info: HostStatus): AgentProfile[] {
   if (info.agent_details && info.agent_details.length > 0) return info.agent_details;
@@ -217,7 +248,19 @@ export function sumUsage(rows: Usage[]): Totals {
 
 export interface Notice {
   session: string; title: string; kind: string; seq: number; seen: boolean;
+  waiting?: boolean;
   created: number; reference?: string; version?: number;
+}
+export function noticeWaiting(notice: Notice): boolean {
+  if (notice.waiting === true) return true;
+  if (notice.waiting === false) return false;
+  return notice.kind === 'PermissionRequested' || notice.kind === 'AgentQuestion' ||
+    notice.kind === 'WorkflowQuestion';
+}
+export function noticeCategory(notice: Notice): string {
+  if (noticeWaiting(notice)) return '待办';
+  if (notice.kind.endsWith('Failed') || notice.kind === 'TaskInterrupted') return '异常';
+  return '其他';
 }
 export interface WorkflowRun {
   id: string; name: string; session: string; node: string | null; state: string; paused: boolean;
@@ -248,6 +291,7 @@ export interface EventInfo { seq: number; kind:string; text:string; }
 interface Result<T> { data: T; }
 
 export class RemoteHost {
+  projectFilter: string = '';
   private origin: string;
   private token: string;
   private files: string;

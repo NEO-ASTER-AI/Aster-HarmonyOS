@@ -1,11 +1,6 @@
-import { RemoteHost, Notice, RunDetail, WorkflowStep, Revision, Annotation } from './RemoteHost';
+import { RemoteHost, Notice, RunDetail, WorkflowStep, Revision, Annotation, noticeCategory } from './RemoteHost';
 import { StatusBadge } from './Style';
 
-function category(kind: string): string {
-  if (kind === 'PermissionRequested' || kind === 'AgentQuestion' || kind === 'WorkflowQuestion') return '待办';
-  if (kind.endsWith('Failed') || kind === 'TaskInterrupted') return '异常';
-  return '其他';
-}
 function noticeName(kind: string): string {
   const names: Record<string, string> = {
     'PermissionRequested': '请求审批', 'AgentQuestion': 'Agent 提问', 'WorkflowQuestion': '等待回答',
@@ -15,10 +10,11 @@ function noticeName(kind: string): string {
   };
   return names[kind] ?? '会话动态';
 }
-function tone(kind: string): Resource {
-  if (category(kind) === '待办') return $r('app.color.warning');
-  if (category(kind) === '异常') return $r('app.color.danger');
-  return kind === 'ArtifactCommented' ? $r('app.color.tint') : $r('app.color.success');
+function tone(item: Notice): Resource {
+  const group = noticeCategory(item);
+  if (group === '待办') return $r('app.color.warning');
+  if (group === '异常') return $r('app.color.danger');
+  return item.kind === 'ArtifactCommented' ? $r('app.color.tint') : $r('app.color.success');
 }
 
 @Component
@@ -36,7 +32,7 @@ export struct ActivityCenter {
   aboutToDisappear(): void { this.alive = false; }
   visible(): Notice[] {
     return this.notices.filter((item: Notice) => this.filter === '全部' ||
-      (this.filter === '未读' ? !item.seen : category(item.kind) === this.filter));
+      (this.filter === '未读' ? !item.seen : noticeCategory(item) === this.filter));
   }
   async mark(item: Notice, navigate: boolean = false, all: boolean = false): Promise<void> {
     if (this.busy) return;
@@ -56,7 +52,7 @@ export struct ActivityCenter {
   card(item: Notice) {
     Column({space:10}) {
       Row() {
-        Text(noticeName(item.kind)).fontSize(14).fontColor(tone(item.kind)).layoutWeight(1)
+        Text(noticeName(item.kind)).fontSize(14).fontColor(tone(item)).layoutWeight(1)
         Text(new Date(item.created * 1000).toLocaleString()).fontSize(12).fontColor($r('app.color.muted'))
       }.width('100%')
       Text(item.title).fontWeight(item.seen ? FontWeight.Regular : FontWeight.Bold)

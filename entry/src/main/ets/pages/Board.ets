@@ -1,4 +1,5 @@
-import { RemoteHost, BoardCard, HostStatus, Session, Notice, EventInfo } from './RemoteHost';
+import { RemoteHost, BoardCard, HostProject, HostStatus, Session, Notice, EventInfo,
+  projectAgents, workspaceAvailable } from './RemoteHost';
 import { ActivityCenter, ActivityDetail } from './ActivityCenter';
 import { AgentDirectory } from './AgentDirectory';
 import { UsagePanel } from './UsagePanel';
@@ -23,6 +24,8 @@ export struct Board {
   @State limit: number = 25;
   @State filter: string = '';
   @State tab: string = '会话';
+  @State projectFilter: string = '';
+  @State formProject: string = '';
   @State mode: string = '';
   @State subject: string = '';
   @State agent: string = '';
@@ -32,7 +35,10 @@ export struct Board {
   @State busy: boolean = false;
   private sequence: number = 0;
 
-  aboutToAppear(): void { this.refresh(); }
+  aboutToAppear(): void {
+    this.projectFilter = this.client?.projectFilter ?? '';
+    this.refresh();
+  }
   aboutToDisappear(): void { this.sequence++; }
   resume(): void { if (this.active) this.refresh(); else this.sequence++; }
 
@@ -69,6 +75,9 @@ export struct Board {
       this.trash = trash;
       this.notices = notices;
       this.info = info;
+      if (this.projectFilter.length && !this.projects().some((p: HostProject) => p.id === this.projectFilter)) {
+        this.filterProject('');
+      }
       this.signal++;
       this.error = '';
       setTimeout(() => { this.listen(epoch,info.cursor); }, 180);
@@ -96,14 +105,15 @@ export struct Board {
   edit(mode: string, session?: Session): void {
     this.mode = mode;
     this.subject = session?.id ?? '';
-    this.agent = session?.agent ?? this.info?.agents[0] ?? '';
+    this.formProject = session ? (session.project ?? '') : this.projectFilter;
+    this.agent = session?.agent ?? projectAgents(this.info, this.formProject)[0] ?? '';
     this.title = session?.title ?? '';
     this.prompt = '';
     if (session && mode !== '重命名') this.title += ' · ' + mode;
   }
 
   async apply(): Promise<void> {
-    if (this.busy || !this.title.trim().length || !this.agent.length) return;
+    if (!this.canSave()) return;
     this.busy = true;
     const epoch = this.sequence;
     const args: Record<string, string> = {'title': this.title.trim()};
@@ -117,6 +127,8 @@ export struct Board {
         args['kind'] = this.mode === '子代理' ? 'subagent' : this.mode === '侧聊' ? 'side' : 'handoff';
         method = 'branch';
         if (this.prompt.trim().length > 0) args['prompt'] = this.prompt.trim();
+      } else if (this.formProject.length) {
+        args['project'] = this.formProject;
       }
     }
     try {
@@ -126,6 +138,32 @@ export struct Board {
       this.onOpen?.(session, this.info!);
     } catch (_) { this.error = '无法保存会话，请核对标题、Agent 和权限。'; }
     finally { this.busy = false; }
+  }
+
+  projects(): HostProject[] { return this.info?.projects ?? []; }
+  includes(session: Session): boolean {
+    return !this.projectFilter.length || session.project === this.projectFilter;
+  }
+  filterProject(id: string): void {
+    this.projectFilter = id;
+    this.client!.projectFilter = id;
+    this.limit = 25;
+  }
+  selectProject(id: string): void {
+    this.formProject = id;
+    const agents = projectAgents(this.info, id);
+    if (!agents.includes(this.agent)) this.agent = agents[0] ?? '';
+  }
+  needsAgent(): boolean { return this.mode !== '重命名' && this.mode !== '复制分支'; }
+  canSave(): boolean {
+    return !this.busy && this.title.trim().length > 0 &&
+      (this.mode !== '子代理' || this.prompt.trim().length > 0) &&
+      (!this.needsAgent() || projectAgents(this.info, this.formProject).includes(this.agent));
+  }
+  cardScope(session: Session): string {
+    if (!session.project) return session.agent;
+    const title = this.projects().find((p: HostProject) => p.id === session.project)?.title ?? session.project;
+    return title + '  ·  ' + session.agent;
   }
 
   async change(op: string, item: Session, flag: boolean = false): Promise<void> {
@@ -152,6 +190,7 @@ export struct Board {
   count(kind: string): number {
     let total = 0;
     for (const item of this.cards) {
+      if (!this.includes(item.session)) continue;
       if (kind === 'pending' && (item.pending > 0 || (item.questions ?? 0) > 0)) total++;
       if (!item.session.archived) {
         if (kind === 'active') total++;
@@ -163,6 +202,7 @@ export struct Board {
   visible(): BoardCard[] {
     const query = this.filter.trim().toLowerCase();
     return this.cards.filter((c:BoardCard) =>
+      this.includes(c.session) &&
       (this.tab === '待办' ? c.pending > 0 || (c.questions ?? 0) > 0 : c.session.archived === (this.tab === '归档')) &&
       (c.session.title + ' ' + c.session.agent + ' ' + c.preview).toLowerCase().includes(query));
   }
@@ -183,7 +223,7 @@ export struct Board {
           Text(this.origin.replace('https://','')).fontSize(17).fontWeight(FontWeight.Bold)
             .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(Color.White)
           if (this.info) {
-            Text(this.info.agents.length.toString() + ' 个 Agent   ·   ' + roleName(this.info.role))
+            Text(projectAgents(this.info, this.projectFilter).length.toString() + ' 个 Agent   ·   ' + roleName(this.info.role))
               .fontSize(13).fontColor('#96EAD5')
           }
         }.width('100%').padding({right:76}).alignItems(HorizontalAlign.Start)
@@ -212,14 +252,35 @@ export struct Board {
   }
 
   @Builder
+  projectOptions(selected: string, defaultTitle: string, choose: (id: string) => void) {
+    Scroll() {
+      Row({space: 8}) {
+        Button(defaultTitle).fontSize(14)
+          .backgroundColor(!selected.length ? $r('app.color.accent') : $r('app.color.field'))
+          .fontColor(!selected.length ? $r('app.color.on_accent') : $r('app.color.tint'))
+          .onClick(() => { choose(''); })
+        ForEach(this.projects(), (p: HostProject) => {
+          Button(p.title).fontSize(14)
+            .backgroundColor(p.id === selected ? $r('app.color.accent') : $r('app.color.field'))
+            .fontColor(p.id === selected ? $r('app.color.on_accent') : $r('app.color.tint'))
+            .onClick(() => { choose(p.id); })
+        }, (p: HostProject) => p.id)
+      }
+    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+  }
+
+  @Builder
   form() {
     Column({space:10}) {
       Text(this.mode).fontSize(18).fontWeight(FontWeight.Bold)
       TextInput({text:this.title,placeholder:'会话标题'}).onChange((value:string) => { this.title = value; })
-      if (this.mode !== '重命名' && this.mode !== '复制分支') {
+      if (this.mode === '新建会话' && this.projects().length > 0) {
+        this.projectOptions(this.formProject, 'Agent 默认目录', (id: string) => { this.selectProject(id); })
+      }
+      if (this.needsAgent()) {
         Scroll() {
           Row({space:8}) {
-            ForEach(this.info!.agents, (name:string) => {
+            ForEach(projectAgents(this.info, this.formProject), (name:string) => {
               Button(name).fontColor(this.agent === name ? $r('app.color.on_accent') : $r('app.color.tint'))
                 .backgroundColor(this.agent === name ? $r('app.color.accent') : $r('app.color.field'))
                 .onClick(() => { this.agent = name; })
@@ -238,7 +299,7 @@ export struct Board {
         Button('取消').layoutWeight(1).fontColor($r('app.color.tint')).backgroundColor($r('app.color.field'))
           .onClick(() => { this.mode = ''; })
         Button('确定').layoutWeight(1).fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent'))
-          .enabled(!this.busy && this.title.trim().length > 0 && (this.mode !== '子代理' || this.prompt.trim().length > 0))
+          .enabled(this.canSave())
           .onClick(() => { this.apply(); })
       }
     }.padding(16).width('100%').backgroundColor($r('app.color.surface')).borderRadius(20)
@@ -250,15 +311,20 @@ export struct Board {
       if (!item.session.archived) {
         MenuItem({content:item.pinned ? '取消置顶' : '置顶会话'})
           .onClick(() => { this.change('pin',item.session,!item.pinned); })
-        ForEach(['重命名','复制分支','侧聊','子代理','任务交接'], (method:string) => {
-          MenuItem({content:method}).onClick(() => { this.edit(method,item.session); })
-        })
+        MenuItem({content:'重命名'}).onClick(() => { this.edit('重命名',item.session); })
+        if (workspaceAvailable(this.info!, item.session)) {
+          ForEach(['复制分支','侧聊','子代理','任务交接'], (method:string) => {
+            MenuItem({content:method}).onClick(() => { this.edit(method,item.session); })
+          })
+        }
         MenuItem({content:item.paused ? '恢复队列' : '暂停队列'})
           .onClick(() => { this.change('pause_queue',item.session,!item.paused); })
       }
       MenuItem({content:item.session.archived ? '恢复会话' : '归档会话'})
         .onClick(() => { this.change('archive',item.session,!item.session.archived); })
-      MenuItem({content:'移入回收站'}).onClick(() => { this.change('delete',item.session); })
+      if (item.session.archived) {
+        MenuItem({content:'移入回收站'}).onClick(() => { this.change('delete',item.session); })
+      }
     }
   }
   @Builder
@@ -274,7 +340,7 @@ export struct Board {
           .fontColor($r('app.color.muted')).fontSize(15)
       }
       Row({space: 8}) {
-        Text((item.pinned ? '已置顶  ·  ' : '') + item.session.agent + '  ·  ' + item.turns.toString() + ' 轮')
+        Text((item.pinned ? '已置顶  ·  ' : '') + this.cardScope(item.session) + '  ·  ' + item.turns.toString() + ' 轮')
           .layoutWeight(1).fontSize(13).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
           .fontColor(item.pinned ? $r('app.color.tint') : $r('app.color.muted'))
         Button('打开会话').backgroundColor($r('app.color.field')).fontColor($r('app.color.tint'))
@@ -302,6 +368,7 @@ export struct Board {
         create: (name:string) => {
           this.trail = [];
           this.edit('新建会话');
+          if (!projectAgents(this.info, this.formProject).includes(name)) this.selectProject('');
           this.agent = name;
         }
       })
@@ -311,8 +378,8 @@ export struct Board {
       ActivityDetail({ client:this.client, mode:this.page(), role:this.info!.role, active:this.active,
         reference:this.reference, version:this.version, signal:this.signal })
     } else if (this.tab === '回收站') {
-      if (this.trash.length === 0) { Text('回收站为空').fontColor($r('app.color.muted')) }
-      ForEach(this.trash, (item: Session) => {
+      if (!this.trash.some((item: Session) => this.includes(item))) { Text('回收站为空').fontColor($r('app.color.muted')) }
+      ForEach(this.trash.filter((item: Session) => this.includes(item)), (item: Session) => {
         Row({space:8}) {
           Text(item.title).layoutWeight(1)
           if (this.info!.role !== 'viewer') { Button('还原').onClick(() => { this.change('restore',item); }) }
@@ -347,6 +414,9 @@ export struct Board {
           if (!this.trail.length) { this.overview() }
           if (this.info && !this.trail.length) {
             if (this.mode.length > 0) { this.form() }
+            if (this.projects().length > 0) {
+              this.projectOptions(this.projectFilter, '所有项目', (id: string) => { this.filterProject(id); })
+            }
             Scroll() {
               Row({space:6}) {
                 ForEach(['会话','待办','归档','回收站'], (name:string) => {

@@ -2,7 +2,7 @@
 // for NetworkKit only. This checks wire behavior, not ArkUI, TLS or device APIs.
 import { stripTypeScriptTypes } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
-import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { randomUUID, createHash } from 'node:crypto'
@@ -46,7 +46,7 @@ globalThis.networkKit = {
     }
   }
 }
-const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl, pendingQuestion, initialReplies, toggleChoice, repliesValid, progressSummary, progressFocus, toolLabel, turnState } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl, projectAgents, workspaceAvailable, sessionAccess, noticeWaiting, noticeCategory, pendingQuestion, initialReplies, toggleChoice, repliesValid, progressSummary, progressFocus, toolLabel, turnState } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const cwd = await mkdtemp(tmpdir()+'/aster-mobile-')
 const program = resolve('target',process.env.PROFILE || 'debug','aster-server')
 const token = randomUUID()
@@ -55,6 +55,8 @@ const host = new RemoteHost(origin,token,'','')
 const serverConfig = `listen="${address}"
 database="data.sqlite"
 parallel=2
+managed_project_access=true
+allow_project_registration=true
 [agents.local]
 program="/bin/cat"
 cwd="${cwd}"
@@ -86,7 +88,15 @@ write_files=true
 git=true
 git_write=true
 shell="/bin/sh"
+[projects.review]
+title="Review"
+cwd="${cwd}/review"
+agents=["local","writer"]
 `
+await mkdir(cwd+'/review')
+await writeFile(cwd+'/review/note.txt','scoped')
+await mkdir(cwd+'/managed')
+await writeFile(cwd+'/managed/note.txt','managed')
 await writeFile(cwd+'/host.toml',serverConfig)
 await writeFile(cwd+'/note.txt','before')
 execFileSync('git',['init','-q'],{cwd})
@@ -115,16 +125,93 @@ try {
   await assert.rejects(phone.call('status'),/401/)
   await host.call('authorize_device',{id:key.id,fingerprint:key.fingerprint})
   assert.equal((await phone.call('status')).role,'maintainer')
+  assert.equal((await host.call('register_project',{id:'managed',title:'Managed',root:cwd+'/managed',agents:['local']})).id,'managed')
   const {id:session} = await phone.call('create',{title:'移动端',agent:'local'})
   const status = await phone.call('status')
+  const adminStatus = await host.call('status')
   assert.ok(status.access.local.write_files && status.access.local.terminal && status.access.local.git_write)
+  assert.equal(status.managed_project_access,false)
+  assert.equal(adminStatus.managed_project_access,true)
+  assert.deepEqual(status.configured_projects,[])
+  assert.deepEqual(adminStatus.configured_projects,[])
+  assert.ok(status.project_access.review && status.project_access.managed)
+  assert.ok(adminStatus.project_access.review && adminStatus.project_access.managed)
+  const noAccess = {
+    files:false,write_files:false,git:false,git_updates:false,git_write:false,
+    worktrees:false,worktree_sessions:false,terminal:false,terminal_snapshots:false
+  }
+  assert.deepEqual(status.project_access.review,noAccess)
+  assert.deepEqual(adminStatus.project_access.review,noAccess)
+  assert.notDeepEqual(status.project_access.review,status.access.local)
+  assert.equal(status.access.writer,undefined)
   assert.equal((await phone.call('board'))[0].session.id, session)
+  assert.deepEqual(projectAgents(status,'review'),['local','writer'])
+  assert.deepEqual(projectAgents(status,'missing'),[])
+  assert.deepEqual(projectAgents(status,''),status.agents)
+  const scoped = await phone.call('create',{title:'项目会话',agent:'local',project:'review'})
+  assert.equal(scoped.project,'review')
+  assert.equal(workspaceAvailable(status,scoped),true)
+  assert.deepEqual(sessionAccess(status,scoped),status.access.local)
+  const removedAgent = {...status, projects: status.projects.map(p => p.id === 'review' ? {...p, agents:['writer']} : p)}
+  assert.equal(workspaceAvailable(removedAgent,scoped),false)
+  assert.equal(sessionAccess(removedAgent,scoped),undefined)
+  assert.deepEqual(sessionAccess(status,{...scoped, project:undefined}),status.access.local)
+  const staleStatus = {...status, projects:undefined}
+  assert.equal(workspaceAvailable(staleStatus,scoped),false)
+  assert.equal(sessionAccess(staleStatus,scoped),undefined)
+  assert.equal(workspaceAvailable(staleStatus,{...scoped, project:undefined}),true)
+  assert.deepEqual(sessionAccess(staleStatus,{...scoped, project:undefined}),status.access.local)
+  assert.equal(await phone.call('workspace',{session:scoped.id,action:{op:'read',path:'note.txt'}}),'scoped')
+  await assert.rejects(phone.call('branch',{session:scoped.id,agent:'steering',title:'不可用',kind:'side'}),/400/)
+  const managed = await phone.call('create',{title:'托管项目会话',agent:'local',project:'managed'})
+  assert.equal(managed.project,'managed')
+  assert.equal(await phone.call('workspace',{session:managed.id,action:{op:'read',path:'note.txt'}}),'managed')
+  assert.deepEqual(sessionAccess(status,managed),status.access.local)
+  const oldStatus = {...status, projects:undefined, project_access:undefined, managed_project_access:undefined, configured_projects:undefined}
+  assert.equal(workspaceAvailable(oldStatus,managed),false)
+  assert.equal(sessionAccess(oldStatus,managed),undefined)
+  assert.deepEqual(sessionAccess(oldStatus,{...scoped, project:undefined}),status.access.local)
+  const legacyStatus = {agents:status.agents,role:status.role,cursor:status.cursor,access:status.access}
+  assert.equal(workspaceAvailable(legacyStatus,managed),false)
+  assert.equal(sessionAccess(legacyStatus,managed),undefined)
+  assert.deepEqual(sessionAccess(legacyStatus,{...scoped, project:undefined}),status.access.local)
+  await host.call('set_project_access',{project:'managed',access:{read_files:true,write_files:false,git_read:false,git_write:false,terminal:false}})
+  const scopedStatus = await phone.call('status')
+  const adminScopedStatus = await host.call('status')
+  assert.deepEqual(scopedStatus.configured_projects,['managed'])
+  assert.deepEqual(adminScopedStatus.configured_projects,['managed'])
+  assert.equal(scopedStatus.managed_project_access,false)
+  assert.equal(adminScopedStatus.managed_project_access,true)
+  assert.deepEqual(scopedStatus.project_access.managed,{
+    files:true,write_files:false,git:false,git_updates:false,git_write:false,
+    worktrees:false,worktree_sessions:false,terminal:false,terminal_snapshots:false
+  })
+  assert.deepEqual(sessionAccess(scopedStatus,managed),scopedStatus.project_access.managed)
+  assert.deepEqual(sessionAccess(adminScopedStatus,managed),adminScopedStatus.project_access.managed)
+  const compatStatus = {...adminScopedStatus, configured_projects: undefined}
+  assert.deepEqual(sessionAccess(compatStatus,managed),adminScopedStatus.project_access.managed)
+  const missingOverride = {...adminScopedStatus, project_access:{}}
+  assert.deepEqual(missingOverride.configured_projects,['managed'])
+  assert.equal(workspaceAvailable(missingOverride,managed),true)
+  assert.equal(sessionAccess(missingOverride,managed),undefined)
+  assert.equal(sessionAccess({...missingOverride, configured_projects:undefined},managed),undefined)
+  assert.equal(sessionAccess({...scopedStatus, project_access:{}},managed),undefined)
+  assert.deepEqual(sessionAccess(scopedStatus,scoped),scopedStatus.access.local)
+  assert.deepEqual(sessionAccess(adminScopedStatus,scoped),adminScopedStatus.access.local)
+  assert.equal(await phone.call('workspace',{session:managed.id,action:{op:'read',path:'note.txt'}}),'managed')
+  await assert.rejects(phone.call('workspace',{session:managed.id,action:{op:'write',path:'note.txt',expected:'managed',content:'changed'}}),/400/)
+  assert.equal(await readFile(cwd+'/managed/note.txt','utf8'),'managed')
   const local = async () => agentProfiles(await phone.call('status')).find(p=>p.name==='local')
   const firstView = await local()
   assert.equal(agentLabel(firstView.runtime),'ready')
   assert.equal(mayControl(status.role),true)
   assert.equal(mayControl('reviewer'),false)
   assert.equal(agentProfiles({agents:['legacy']})[0].runtime,undefined)
+  const legacyTurn = {id:'legacy',prompt:'',output:'',state:'running',error:null,approval:'approval',approval_details:'Allow'}
+  assert.equal(turnState(legacyTurn),'approval')
+  assert.equal(turnState({...legacyTurn,decision:null}),'approval')
+  assert.equal(turnState({...legacyTurn,decision:true}),'running')
+  assert.equal(turnState({...legacyTurn,decision:false}),'running')
   await assert.rejects(phone.controlAgent({name:'legacy'},'drain'))
   await phone.controlAgent(firstView,'drain')
   assert.equal(agentLabel((await local()).runtime),'paused_run')
@@ -227,6 +314,9 @@ try {
   const question=(await phone.call('inbox')).find(notice=>notice.kind==='WorkflowQuestion')
   assert.equal(question.reference,run.id)
   assert.equal(question.seen,false)
+  assert.equal(question.waiting,true)
+  assert.equal(noticeWaiting(question),true)
+  assert.equal(noticeCategory(question),'待办')
   await phone.call('set_notice',{seq:question.seq,seen:true})
   assert.equal((await phone.call('inbox')).find(n=>n.seq===question.seq).seen,true)
   assert.equal((await host.call('inbox')).find(n=>n.seq===question.seq).seen,false)
@@ -235,10 +325,22 @@ try {
   await assert.rejects(phone.operation('workflow','answer',{run:run.id,node:'stale',text:'bad'}))
   await phone.operation('workflow','answer',{run:run.id,node:detail.run.node,text:'worktree'})
   assert.equal((await phone.operation('workflow','inspect',{run:run.id})).run.output,'worktree')
+  assert.equal((await phone.call('inbox')).find(n=>n.seq===question.seq).waiting,false)
+  assert.equal(noticeWaiting({...question,waiting:false}),false)
+  assert.equal(noticeCategory({...question,waiting:false}),'其他')
+  const legacyQuestion = {...question}
+  delete legacyQuestion.waiting
+  assert.equal(noticeWaiting(legacyQuestion),true)
+  assert.equal(noticeCategory(legacyQuestion),'待办')
+  assert.equal(noticeWaiting({seq:1,session:'s',title:'',kind:'PermissionRequested',seen:false,created:0}),true)
+  assert.equal(noticeCategory({seq:2,session:'s',title:'',kind:'TaskFailed',seen:false,created:0}),'异常')
   const doc = await host.operation('artifact','save',{session,title:'设计',format:'text',expected:0,content:'initial'})
   const referenceID=doc.artifact.id
   await phone.operation('artifact','comment',{id:referenceID,version:1,anchor:'A',body:'check'})
   const comment=(await phone.call('inbox')).find(n=>n.kind==='ArtifactCommented')
+  assert.equal(comment.waiting,false)
+  assert.equal(noticeWaiting(comment),false)
+  assert.equal(noticeCategory(comment),'其他')
   await host.operation('artifact','save',{session,id:referenceID,title:'设计',format:'text',expected:1,content:'replacement'})
   assert.equal(comment.version,1)
   const old=await phone.revision(comment.reference,comment.version)
@@ -341,7 +443,7 @@ try {
   }
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)
-  console.log('PASS: Harmony wire contract, pairing, agent controls, roles, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, notices, artifact revisions, usage, mid-turn delivery + retry, revocation')
+  console.log('PASS: Harmony wire contract, pairing, project access overrides, agent controls, roles, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, waiting notices, artifact revisions, usage, mid-turn delivery + retry, revocation')
 } finally {
   if (server.exitCode===null && server.signalCode===null) {
     const stopped=once(server,'exit')

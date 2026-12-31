@@ -1,6 +1,6 @@
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
-import { RemoteHost, HostStatus, Session, EventInfo, Turn, SteeringReceipt, Approval, Note, NoteRef, Download, FileInput, AttachmentInfo } from './RemoteHost';
+import { RemoteHost, HostStatus, Session, EventInfo, Turn, SteeringReceipt, Approval, Note, NoteRef, Download, FileInput, AttachmentInfo, sessionAccess } from './RemoteHost';
 import { pickFile, saveFile, stage, Staged } from './Materials';
 import { NoteLibrary } from './NoteLibrary';
 import { ProjectTools } from './ProjectTools';
@@ -266,7 +266,8 @@ export struct Conversation {
             .onClick(() => { this.act('cancel',{'id':item.id}); })
         }
       }
-      if (item.approval && item.approval_details && requiresReview(this.info!.role)) {
+      if (item.approval && item.approval_details && requiresReview(this.info!.role) &&
+        (item.decision === undefined || item.decision === null)) {
         this.review(item.approval,item.approval_details)
       }
     }.padding(16).backgroundColor($r('app.color.surface')).width('100%').borderRadius(18)
@@ -371,6 +372,7 @@ export struct Conversation {
         }
         ForEach(this.turns.slice(-this.count), (item:Turn) => { this.turn(item) },
           (item:Turn) => item.id + item.state + item.output.length.toString() + item.prompt + (item.approval ?? '') +
+            (item.decision === undefined || item.decision === null ? 'n' : item.decision ? '1' : '0') +
             (item.questions ?? []).map((q: AgentQuestion) => q.id + q.state).join(',') +
             JSON.stringify(item.progress ?? null) + JSON.stringify(item.steering ?? []) + (item.steerable ? '1' : '0'))
       }.width('100%')
@@ -409,7 +411,7 @@ export struct Conversation {
           onChanged:() => { this.invalidate(); }}).layoutWeight(1)
       } else if (this.panel === 'tools') {
         ProjectTools({client:this.client!,sid:this.session!.id,role:this.info!.role,active:this.active,
-          access:this.info!.access[this.session!.agent],onSubmitted:() => { this.panel = 'thread'; this.restart(); },
+          access:sessionAccess(this.info,this.session!),onSubmitted:() => { this.panel = 'thread'; this.restart(); },
           onInclude:(name:string,blob:Download) => { this.include(name,blob); }}).layoutWeight(1)
       } else { this.timeline() }
     }.width('100%').height('100%').constraintSize({maxWidth:740}).padding(14)
